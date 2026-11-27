@@ -263,38 +263,43 @@ fn create_digest(py: Python, create_digest: Value) -> PyResult<PyGeneratorRespon
         let items: Vec<CreateDigestItem> = {
             Python::attach(|py| -> Result<_, Failure> {
                 let py_create_digest = create_digest.bind(py);
-                Ok(externs::collect_iterable(py_create_digest)
+                externs::collect_iterable(py_create_digest)
                     .map_err(|e| {
                         throw(format!(
                             "Error while collecting CreateDigestItem instances: {e}"
                         ))
                     })?
                     .into_iter()
-                    .map(|obj| {
-                        let raw_path: String = externs::getattr(&obj, "path").unwrap();
-                        let path = RelativePath::new(PathBuf::from(raw_path)).unwrap();
-                        if obj.hasattr("content").unwrap() {
+                    .map(|obj| -> Result<CreateDigestItem, Failure> {
+                        let raw_path: String = externs::getattr(&obj, "path").map_err(throw)?;
+                        let path = RelativePath::new(PathBuf::from(raw_path))
+                            .map_err(|e| throw(format!("The `path` must be relative: {e}")))?;
+                        if obj.hasattr("content").map_err(Failure::from)? {
                             let bytes = bytes::Bytes::from(
-                                externs::getattr::<Vec<u8>>(&obj, "content").unwrap(),
+                                externs::getattr::<Vec<u8>>(&obj, "content").map_err(throw)?,
                             );
                             let is_executable: bool =
-                                externs::getattr(&obj, "is_executable").unwrap();
+                                externs::getattr(&obj, "is_executable").map_err(throw)?;
                             new_file_count += 1;
-                            CreateDigestItem::FileContent(path, bytes, is_executable)
-                        } else if obj.hasattr("file_digest").unwrap() {
+                            Ok(CreateDigestItem::FileContent(path, bytes, is_executable))
+                        } else if obj.hasattr("file_digest").map_err(Failure::from)? {
                             let py_file_digest: PyFileDigest =
-                                externs::getattr(&obj, "file_digest").unwrap();
+                                externs::getattr(&obj, "file_digest").map_err(throw)?;
                             let is_executable: bool =
-                                externs::getattr(&obj, "is_executable").unwrap();
-                            CreateDigestItem::FileEntry(path, py_file_digest.0, is_executable)
-                        } else if obj.hasattr("target").unwrap() {
-                            let target: String = externs::getattr(&obj, "target").unwrap();
-                            CreateDigestItem::SymlinkEntry(path, PathBuf::from(target))
+                                externs::getattr(&obj, "is_executable").map_err(throw)?;
+                            Ok(CreateDigestItem::FileEntry(
+                                path,
+                                py_file_digest.0,
+                                is_executable,
+                            ))
+                        } else if obj.hasattr("target").map_err(Failure::from)? {
+                            let target: String = externs::getattr(&obj, "target").map_err(throw)?;
+                            Ok(CreateDigestItem::SymlinkEntry(path, PathBuf::from(target)))
                         } else {
-                            CreateDigestItem::Dir(path)
+                            Ok(CreateDigestItem::Dir(path))
                         }
                     })
-                    .collect())
+                    .collect::<Result<Vec<_>, _>>()
             })?
         };
 
@@ -355,9 +360,8 @@ fn digest_subset_to_digest(digest_subset: Value) -> PyGeneratorResponseNativeCal
         let store = context.core.store();
         let (path_globs, original_digest) = Python::attach(|py| {
             let py_digest_subset = digest_subset.bind(py);
-            let py_path_globs: Bound<'_, PyAny> =
-                externs::getattr(py_digest_subset, "globs").unwrap();
-            let py_digest: Bound<'_, PyAny> = externs::getattr(py_digest_subset, "digest").unwrap();
+            let py_path_globs: Bound<'_, PyAny> = externs::getattr(py_digest_subset, "globs")?;
+            let py_digest: Bound<'_, PyAny> = externs::getattr(py_digest_subset, "digest")?;
             let res: NodeResult<_> = Ok((
                 Snapshot::lift_prepared_path_globs(&py_path_globs)?,
                 lift_directory_digest(&py_digest)?,
@@ -375,7 +379,7 @@ fn digest_subset_to_digest(digest_subset: Value) -> PyGeneratorResponseNativeCal
 #[pyfunction]
 fn path_metadata_request(single_path: Value) -> PyGeneratorResponseNativeCall {
     PyGeneratorResponseNativeCall::new(async move {
-        let subject_path = Python::attach(|py| -> Result<_, String> {
+        let (subject_path, follow_symlinks) = Python::attach(|py| -> Result<_, String> {
             let arg = single_path.bind(py);
             let path = externs::getattr_as_optional_string(arg, "path")
                 .map_err(|e| format!("Failed to get `path` for field: {e}"))?;
@@ -383,7 +387,10 @@ fn path_metadata_request(single_path: Value) -> PyGeneratorResponseNativeCall {
 
             let namespace: PyPathNamespace = externs::getattr(arg, "namespace")
                 .map_err(|e| format!("Failed to get `namespace` for field: {e}"))?;
-            match namespace {
+            let follow_symlinks: bool = externs::getattr(arg, "follow_symlinks")
+                .map_err(|e| format!("Failed to get `follow_symlinks` for field: {e}"))?;
+
+            let subject_path = match namespace {
                 PyPathNamespace::Workspace => SubjectPath::new_workspace(&path).map_err(|_| {
                     format!("path_metadata_request error: path for PathNamespace.WORKSPACE must be a relative path. Instead, got `{path}`")
                 }),
@@ -392,12 +399,13 @@ fn path_metadata_request(single_path: Value) -> PyGeneratorResponseNativeCall {
                         "path_metadata_request error: path for PathNamespace.SYSTEM must be an absolute path. Instead, got `{path}`"
                     )
                 }),
-            }
+            }?;
+            Ok((subject_path, follow_symlinks))
         })?;
 
         let context = task_get_context();
         let metadata_opt = context
-            .get(PathMetadataNode::new(subject_path)?)
+            .get(PathMetadataNode::new(subject_path, follow_symlinks)?)
             .await?
             .map(PyPathMetadata);
 

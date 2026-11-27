@@ -6,9 +6,9 @@ from __future__ import annotations
 import importlib.resources
 import json
 import logging
+import tomllib
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
-from enum import StrEnum, auto
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
@@ -18,8 +18,10 @@ from pants.backend.python.target_types import PythonRequirementsField
 from pants.backend.python.util_rules.interpreter_constraints import InterpreterConstraints
 from pants.backend.python.util_rules.lockfile_metadata import (
     InvalidPythonLockfileReason,
+    LockfileFormat,
     PythonLockfileMetadata,
     PythonLockfileMetadataV2,
+    PythonLockfileMetadataV8,
 )
 from pants.build_graph.address import Address
 from pants.core.util_rules.lockfile_metadata import (
@@ -49,13 +51,6 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
-
-
-class LockfileFormat(StrEnum):
-    Pex = auto()
-    # The very old, deprecated constraints-based "lockfile" that should
-    # be removed entirely.
-    ConstraintsDeprecated = auto()
 
 
 @dataclass(frozen=True)
@@ -124,6 +119,7 @@ class LoadedLockfileRequest:
     """A request to load and validate the content of the given lockfile."""
 
     lockfile: Lockfile
+    estimate_num_requirements: bool = True
 
 
 def strip_comments_from_pex_json_lockfile(lockfile_bytes: bytes) -> bytes:
@@ -233,58 +229,61 @@ async def load_lockfile(
 
     lockfile_contents = await get_digest_contents(lockfile_digest)
     lock_bytes = lockfile_contents[0].content
-    lockfile_format = (
-        LockfileFormat.Pex
-        if is_probably_pex_json_lockfile(lock_bytes)
-        else LockfileFormat.ConstraintsDeprecated
-    )
+    lockfile_format: LockfileFormat | None = None
     constraints_strings = None
 
     metadata_url = PythonLockfileMetadata.metadata_location_for_lockfile(lockfile.url)
     metadata = None
-    if python_setup.invalid_lockfile_behavior != InvalidLockfileBehavior.ignore:
-        try:
-            metadata_digest = await read_file_or_resource(
-                metadata_url,
-                description_of_origin="We squelch errors, so this is never seen by users",
-            )
-            digest_contents = await get_digest_contents(metadata_digest)
-            metadata_bytes = digest_contents[0].content
-            json_dict = json.loads(metadata_bytes)
-            metadata = PythonLockfileMetadata.from_json_dict(
-                json_dict,
-                lockfile_description=f"the lockfile for `{lockfile.resolve_name}`",
-                error_suffix=softwrap(
-                    f"""
-                    To resolve this error, you will need to regenerate the lockfile by running
-                    `{bin_name()} generate-lockfiles --resolve={lockfile.resolve_name}.
-                    """
-                ),
-            )
-            requirement_estimate = _pex_lockfile_requirement_count(lock_bytes)
-        except (IntrinsicError, FileNotFoundError):
-            # No metadata file or resource found, so fall through to finding a metadata
-            # header block prepended to the lockfile itself.
-            pass
 
-    if not metadata:
-        if lockfile_format == LockfileFormat.Pex:
-            header_delimiter = "//"
-            stripped_lock_bytes = strip_comments_from_pex_json_lockfile(lock_bytes)
-            lockfile_digest = await create_digest(
-                CreateDigest([FileContent(lockfile_path, stripped_lock_bytes)])
-            )
-            requirement_estimate = _pex_lockfile_requirement_count(lock_bytes)
-        else:
-            header_delimiter = "#"
-            lock_string = lock_bytes.decode()
-            # Note: this is a very naive heuristic. It will overcount because entries often
-            # have >1 line due to `--hash`.
-            requirement_estimate = len(lock_string.splitlines())
-            constraints_strings = FrozenOrderedSet(
-                str(req) for req in parse_requirements_file(lock_string, rel_path=lockfile_path)
-            )
+    # If there's a sidecar metadata file, always load it, at least to get the lockfile_format.
+    try:
+        metadata_digest = await read_file_or_resource(
+            metadata_url,
+            description_of_origin="We squelch errors, so this is never seen by users",
+        )
+        digest_contents = await get_digest_contents(metadata_digest)
+        metadata_bytes = digest_contents[0].content
+        json_dict = json.loads(metadata_bytes)
+        metadata = PythonLockfileMetadata.from_json_dict(
+            json_dict,
+            lockfile_description=f"the lockfile for `{lockfile.resolve_name}`",
+            error_suffix=softwrap(
+                f"""
+                To resolve this error, you will need to regenerate the lockfile by running
+                `{bin_name()} generate-lockfiles --resolve={lockfile.resolve_name}.
+                """
+            ),
+        )
+        if isinstance(metadata, PythonLockfileMetadataV8):
+            lockfile_format = metadata.lockfile_format
+    except IntrinsicError:
+        # No metadata file or resource found, so fall through to finding a metadata header block
+        # prepended to the lockfile itself.
+        pass
 
+    # If this is a uv lockfile then its metadata will have told us so, otherwise fall back
+    # to detection (since older lockfiles may not have the format field in the metadata).
+    lockfile_format = lockfile_format or (
+        LockfileFormat.PEX
+        if is_probably_pex_json_lockfile(lock_bytes)
+        else LockfileFormat.CONSTRAINTS_DEPRECATED
+    )
+
+    if lockfile_format == LockfileFormat.CONSTRAINTS_DEPRECATED:
+        lock_string = lock_bytes.decode()
+        constraints_strings = FrozenOrderedSet(
+            str(req) for req in parse_requirements_file(lock_string, rel_path=lockfile_path)
+        )
+
+    if lockfile_format == LockfileFormat.PEX:
+        stripped_lock_bytes = strip_comments_from_pex_json_lockfile(lock_bytes)
+        lockfile_digest = await create_digest(
+            CreateDigest([FileContent(lockfile_path, stripped_lock_bytes)])
+        )
+
+    if not metadata and python_setup.invalid_lockfile_behavior != InvalidLockfileBehavior.ignore:
+        # uv lockfiles must have sidecar metadata, so this can only be Pex or ConstraintsDeprecated.
+        header_delimiter = "//" if lockfile_format == LockfileFormat.PEX else "#"
         metadata = get_metadata(
             python_setup,
             lock_bytes,
@@ -292,6 +291,42 @@ async def load_lockfile(
             lockfile.resolve_name,
             header_delimiter,
         )
+
+    if request.estimate_num_requirements:
+        match lockfile_format:
+            case LockfileFormat.UV:
+                # Use the virtual root package's direct dependencies as a rough estimate
+                # of how many packages need resolving.
+                # NB: The uv project recommends not relying on lockfile internals, but
+                # this particular aspect seems relatively stable in practice.
+                lockfile_toml = tomllib.loads(lock_bytes.decode())
+                root_package = next(
+                    (
+                        p
+                        for p in lockfile_toml.get("package", [])
+                        if p.get("source", {}).get("virtual") == "."
+                    ),
+                    None,
+                )
+                deps = root_package.get("dependencies") if root_package else None
+                if deps is None:
+                    logger.warning(
+                        f"Couldn't find the virtual root [[package]].dependencies entry in {lockfile_path}. "
+                        "Has the uv lockfile format changed? This will not affect correctness but "
+                        "may affect performance. Please reach out to the Pants team if you encounter "
+                        "this warning."
+                    )
+                requirement_estimate = 4 if deps is None else len(deps)
+            case LockfileFormat.PEX:
+                requirement_estimate = _pex_lockfile_requirement_count(lock_bytes)
+            case LockfileFormat.CONSTRAINTS_DEPRECATED:
+                # Note: this is a very naive heuristic. It will overcount because entries often
+                # have >1 line due to `--hash`.
+                requirement_estimate = len(lock_bytes.splitlines())
+            case _:
+                raise ValueError(f"Unknown lockfile format: {lockfile_format}")
+    else:
+        requirement_estimate = 0
 
     return LoadedLockfile(
         lockfile_digest,
@@ -379,8 +414,51 @@ class ResolvePexConstraintsFile:
     constraints: FrozenOrderedSet[PipRequirement]
 
 
+def generate_uv_index_config(
+    indexes: Iterable[str] | None, find_links: Iterable[str] | None, table_name: str
+) -> Iterable[str]:
+    if not indexes:
+        return ["no-index = true"]
+
+    # List of pairs (index string, is_find_links).
+    unparsed_indexes = []
+    for index in indexes or []:
+        unparsed_indexes.append((index, False))
+    for index in find_links or []:
+        unparsed_indexes.append((index, True))
+
+    parsed_indexes: list[dict[str, str]] = []
+    for index, is_find_links in unparsed_indexes:
+        part1, _, part2 = index.partition("=")
+        (name, url) = (part1, part2) if part2 else ("", part1)
+        val = {"url": f'"{url}"'}
+        if name:
+            val["name"] = f'"{name}"'
+            # All named indexes must be referenced explicitly in `sources`, to match the
+            # preexisting pex resolver behavior.
+            val["explicit"] = "true"
+        if is_find_links:
+            val["format"] = '"flat"'
+        parsed_indexes.append(val)
+
+    if parsed_indexes:
+        # To turn off uv's fallback to PyPI we must set some other index to be the default.
+        # In uv the default index has the lowest priority, regardless of its position in the
+        # list of indexes, so we set the last index to be that default, to match user intent.
+        parsed_indexes[-1]["default"] = "true"
+        table_header = f"[[{table_name}]]"
+        lines = []
+        for parsed_index in parsed_indexes:
+            lines.append(table_header)
+            for k, v in parsed_index.items():
+                lines.append(f"{k} = {v}")
+
+        lines.append("")
+    return lines
+
+
 @dataclass(frozen=True)
-class ResolvePexConfig:
+class ResolveConfig:
     """Configuration from `[python]` that impacts how the resolve is created."""
 
     indexes: tuple[str, ...]
@@ -395,6 +473,9 @@ class ResolvePexConfig:
     path_mappings: tuple[str, ...]
     lock_style: str
     complete_platforms: tuple[str, ...]
+    uv_platforms: tuple[
+        str, ...
+    ]  # Each entry must be a valid value for the `uv sync` option `--python-platform`.
     uploaded_prior_to: str | None
 
     def pex_args(self) -> Iterator[str]:
@@ -449,9 +530,71 @@ class ResolvePexConfig:
         if self.uploaded_prior_to:
             yield f"--uploaded-prior-to={self.uploaded_prior_to}"
 
+    def uv_config(self) -> str:
+        """Content for uv.toml based on this resolve's configuration.
+
+        Only uv-supported fields are used. Call validate_for_uv() first to ensure no
+        pex-specific fields are set.
+        """
+        config_lines: list[str] = []
+
+        if self.no_binary:
+            if ":all:" in self.no_binary:
+                config_lines.append("no-binary = true")
+            elif ":none:" not in self.no_binary:
+                config_lines.append("no-binary-package = [")
+                for pkg in self.no_binary:
+                    config_lines.append(f'    "{pkg}",')
+                config_lines.append("]")
+            config_lines.append("")
+
+        if self.only_binary:
+            if ":all:" in self.only_binary:
+                config_lines.append("no-build = true")
+            elif ":none:" not in self.only_binary:
+                config_lines.append("no-build-package = [")
+                for pkg in self.only_binary:
+                    config_lines.append(f'    "{pkg}",')
+                config_lines.append("]")
+            config_lines.append("")
+
+        if self.uploaded_prior_to:
+            config_lines.append(f'exclude-newer = "{self.uploaded_prior_to}"')
+            config_lines.append("")
+
+        # We run with `--no-config` to turn off ambient config discovery. Therefore uv won't use
+        # index config from pyproject.toml for lockfile generation, and we must write it to uv.toml.
+        # However we also write it to pyproject.toml so that uv can validate the source names
+        # in `sources`.
+        config_lines.extend(generate_uv_index_config(self.indexes, self.find_links, "index"))
+
+        return "\n".join(config_lines) + "\n" if config_lines else ""
+
+    def validate_for_uv(self, resolve_name: str) -> None:
+        """Raise if any pex-specific resolve options are set that have no uv equivalent."""
+        pex_specific: list[str] = []
+        if self.complete_platforms:
+            pex_specific.append("`[python].resolves_to_complete_platforms`")
+        if self.constraints_file:
+            pex_specific.append("`[python].resolves_to_constraints_file`")
+        if self.excludes:
+            pex_specific.append("`[python].resolves_to_excludes`")
+        if self.overrides:
+            pex_specific.append("`[python].resolves_to_overrides`")
+        if self.lock_style != "universal":
+            pex_specific.append("`[python]._resolves_to_lock_style`")
+        if self.path_mappings:
+            pex_specific.append("`[python-repos].path_mappings`")
+        if pex_specific:
+            raise ValueError(
+                f"The following options are set for the resolve `{resolve_name}` but are not "
+                f"supported when using the uv resolver:\n"
+                + "\n".join(f"  - {opt}" for opt in pex_specific)
+            )
+
 
 @dataclass(frozen=True)
-class ResolvePexConfigRequest(EngineAwareParameter):
+class ResolveConfigRequest(EngineAwareParameter):
     """Find all configuration from `[python]` that impacts how the resolve is created.
 
     If `resolve_name` is None, then most per-resolve options will be ignored because there is no way
@@ -466,14 +609,14 @@ class ResolvePexConfigRequest(EngineAwareParameter):
 
 
 @rule
-async def determine_resolve_pex_config(
-    request: ResolvePexConfigRequest,
+async def determine_resolve_config(
+    request: ResolveConfigRequest,
     python_setup: PythonSetup,
     python_repos: PythonRepos,
     union_membership: UnionMembership,
-) -> ResolvePexConfig:
+) -> ResolveConfig:
     if request.resolve_name is None:
-        return ResolvePexConfig(
+        return ResolveConfig(
             indexes=python_repos.indexes,
             find_links=python_repos.find_links,
             manylinux=python_setup.manylinux,
@@ -485,7 +628,8 @@ async def determine_resolve_pex_config(
             sources=FrozenOrderedSet(),
             path_mappings=python_repos.path_mappings,
             lock_style="universal",  # Default to universal when no resolve name
-            complete_platforms=(),  # No complete platforms by default
+            complete_platforms=(),
+            uv_platforms=(),
             uploaded_prior_to=None,
         )
 
@@ -498,6 +642,7 @@ async def determine_resolve_pex_config(
     complete_platforms = tuple(
         python_setup.resolves_to_complete_platforms().get(request.resolve_name) or []
     )
+    uv_platforms = tuple(python_setup.resolves_to_uv_platforms().get(request.resolve_name) or [])
     uploaded_prior_to = python_setup.resolves_to_uploaded_prior_to().get(request.resolve_name)
 
     constraints_file: ResolvePexConstraintsFile | None = None
@@ -539,7 +684,7 @@ async def determine_resolve_pex_config(
             _constraints_digest, _constraints_file_path, FrozenOrderedSet(constraints)
         )
 
-    return ResolvePexConfig(
+    return ResolveConfig(
         indexes=python_repos.indexes,
         find_links=python_repos.find_links,
         manylinux=python_setup.manylinux,
@@ -552,6 +697,7 @@ async def determine_resolve_pex_config(
         path_mappings=python_repos.path_mappings,
         lock_style=lock_style,
         complete_platforms=complete_platforms,
+        uv_platforms=uv_platforms,
         uploaded_prior_to=uploaded_prior_to,
     )
 
@@ -563,7 +709,7 @@ def validate_metadata(
     consumed_req_strings: Iterable[str],
     validate_consumed_req_strings: bool,
     python_setup: PythonSetup,
-    resolve_config: ResolvePexConfig,
+    resolve_config: ResolveConfig,
 ) -> None:
     """Given interpreter constraints and requirements to be consumed, validate lockfile metadata."""
 

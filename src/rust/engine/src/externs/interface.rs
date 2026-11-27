@@ -62,12 +62,14 @@ use crate::{
     TypeId, Types, Value, externs, nodes,
 };
 
-#[pymodule]
+#[pymodule(gil_used = false)]
 fn native_engine(py: Python, m: &Bound<'_, PyModule>) -> PyO3Result<()> {
     intrinsics::register(py, m)?;
     externs::register(py, m)?;
     externs::address::register(py, m)?;
     externs::fs::register(m)?;
+    externs::hunk::register(m)?;
+    externs::memo::register(m)?;
     externs::nailgun::register(py, m)?;
     externs::options::register(m)?;
     externs::pants_ng::register(m)?;
@@ -78,8 +80,10 @@ fn native_engine(py: Python, m: &Bound<'_, PyModule>) -> PyO3Result<()> {
     externs::testutil::register(m)?;
     externs::workunits::register(m)?;
     externs::dep_inference::register(m)?;
+    externs::docker::register(m)?;
     externs::unions::register(py, m)?;
     externs::frozendict::register(py, m)?;
+    externs::frozen_ordered_set::register(py, m)?;
 
     m.add("PollTimeout", py.get_type::<PollTimeout>())?;
 
@@ -144,6 +148,7 @@ fn native_engine(py: Python, m: &Bound<'_, PyModule>) -> PyO3Result<()> {
 
     m.add_function(wrap_pyfunction!(session_new_run_id, m)?)?;
     m.add_function(wrap_pyfunction!(session_poll_workunits, m)?)?;
+    m.add_function(wrap_pyfunction!(session_enable_streaming_workunits, m)?)?;
     m.add_function(wrap_pyfunction!(session_run_interactive_process, m)?)?;
     m.add_function(wrap_pyfunction!(session_get_metrics, m)?)?;
     m.add_function(wrap_pyfunction!(session_get_observation_histograms, m)?)?;
@@ -202,7 +207,6 @@ impl PyTypes {
         directory: &Bound<'_, PyType>,
         digest_contents: &Bound<'_, PyType>,
         digest_entries: &Bound<'_, PyType>,
-        path_globs: &Bound<'_, PyType>,
         create_digest: &Bound<'_, PyType>,
         digest_subset: &Bound<'_, PyType>,
         native_download_file: &Bound<'_, PyType>,
@@ -237,7 +241,7 @@ impl PyTypes {
             directory: TypeId::new(directory),
             digest_contents: TypeId::new(digest_contents),
             digest_entries: TypeId::new(digest_entries),
-            path_globs: TypeId::new(path_globs),
+            path_globs: TypeId::new(&py.get_type::<externs::fs::PyPathGlobs>()),
             merge_digests: TypeId::new(&py.get_type::<externs::fs::PyMergeDigests>()),
             add_prefix: TypeId::new(&py.get_type::<externs::fs::PyAddPrefix>()),
             remove_prefix: TypeId::new(&py.get_type::<externs::fs::PyRemovePrefix>()),
@@ -1075,6 +1079,15 @@ async fn workunits_to_py_tuple_value(
 }
 
 #[pyfunction]
+fn session_enable_streaming_workunits(session: &Bound<'_, PySession>) {
+    session
+        .borrow()
+        .0
+        .workunit_store()
+        .enable_streaming_workunits();
+}
+
+#[pyfunction]
 fn session_poll_workunits(
     py_scheduler: Py<PyAny>,
     py_session: Py<PyAny>,
@@ -1196,12 +1209,11 @@ fn scheduler_live_items<'py>(
 }
 
 #[pyfunction]
-fn scheduler_shutdown(py: Python, py_scheduler: &Bound<'_, PyScheduler>, timeout_secs: u64) {
+fn scheduler_shutdown(py: Python, py_scheduler: &Bound<'_, PyScheduler>, timeout: Duration) {
     let core = py_scheduler.borrow().0.core.clone();
     core.executor.enter(|| {
         py.detach(|| {
-            core.executor
-                .block_on(core.shutdown(Duration::from_secs(timeout_secs)));
+            core.executor.block_on(core.shutdown(timeout));
         })
     })
 }
@@ -1517,10 +1529,9 @@ fn session_wait_for_tail_tasks(
     py: Python<'_>,
     py_scheduler: &Bound<'_, PyScheduler>,
     py_session: &Bound<'_, PySession>,
-    timeout: f64,
+    timeout: Duration,
 ) -> PyO3Result<()> {
     let core = &py_scheduler.borrow().0.core;
-    let timeout = Duration::from_secs_f64(timeout);
     let session = &py_session.borrow().0;
 
     core.executor.enter(|| {
@@ -1697,7 +1708,8 @@ fn capture_snapshots(
         // TODO: A parent_id should be an explicit argument.
         session.workunit_store().init_thread_state(None);
 
-        let values = externs::collect_iterable(path_globs_and_root_tuple_wrapper).unwrap();
+        let values = externs::collect_iterable(path_globs_and_root_tuple_wrapper)
+            .map_err(PyValueError::new_err)?;
         let path_globs_and_roots = values
             .into_iter()
             .map(|value| {
@@ -1997,12 +2009,13 @@ fn stdio_thread_set_destination(stdio_destination: &Bound<'_, PyStdioDestination
     stdio_destination.borrow().0.set_for_current_thread();
 }
 
-// TODO: Needs to be thread-local / associated with the Console.
 #[pyfunction]
 #[pyo3(signature = (log_path))]
 fn set_per_run_log_path(py: Python, log_path: Option<PathBuf>) {
     py.detach(|| {
-        PANTS_LOGGER.set_per_run_logs(log_path);
+        if let Err(e) = stdio::get_destination().set_per_run_log_path(log_path) {
+            warn!("{e}");
+        }
     })
 }
 

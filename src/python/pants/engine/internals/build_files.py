@@ -36,7 +36,12 @@ from pants.engine.internals.dep_rules import (
     DependencyRuleApplication,
     MaybeBuildFileDependencyRulesImplementation,
 )
-from pants.engine.internals.mapper import AddressFamily, AddressMap, DuplicateNameError
+from pants.engine.internals.mapper import (
+    DELETED_SPEC_PATH,
+    AddressFamily,
+    AddressMap,
+    DuplicateNameError,
+)
 from pants.engine.internals.parser import (
     BuildFilePreludeSymbols,
     BuildFileSymbolsInfo,
@@ -67,6 +72,24 @@ from pants.util.strutil import softwrap
 logger = logging.getLogger(__name__)
 
 
+# Singleton for use as a reference to the DeletedTarget pseudo-target.
+# A backend can inject a dependency on DELETED_ADDRESS if it is capable of detecting
+# (via naming conventions) that a file depends on some other, deleted file.
+# The generic change detection mechanism will use that dependency to include the
+# files in the transitive closure of dependents of changed files.
+# This is somewhat limited - the backend doesn't get the content of the deleted file,
+# and so cannot use it in the regular inference pipeline.
+#
+# This is not the most elegant solution, but the legacy design of dep inference and of
+# change detection does not admit a simple one.
+#
+# A more global solution, that doesn't rely on backend specifics, would be to capture the
+# state of the repo before and after the changes and apply dep inference to both.
+# However that is a very substantial change from the status quo, so for now this
+# incremental improvement will suffice.
+DELETED_ADDRESS = Address(DELETED_SPEC_PATH)
+
+
 class BuildFileSyntaxError(SyntaxError):
     """An error parsing a BUILD file."""
 
@@ -90,6 +113,13 @@ class BuildFileSyntaxError(SyntaxError):
             return f"{first_line}\n{second_line}\n{third_line}"
 
         return first_line
+
+
+def _parse_build_file_ast(content: str | bytes, filepath: str) -> ast.Module:
+    try:
+        return ast.parse(content, filepath)
+    except SyntaxError as e:
+        raise BuildFileSyntaxError.from_syntax_error(e).with_traceback(e.__traceback__)
 
 
 @dataclass(frozen=True)
@@ -141,12 +171,13 @@ async def evaluate_preludes(
     for file_content in prelude_digest_contents:
         try:
             file_content_str = file_content.content.decode()
-            content = compile(file_content_str, file_content.path, "exec", dont_inherit=True)
+            tree = ast.parse(file_content_str, file_content.path)
+            content = compile(tree, file_content.path, "exec", dont_inherit=True)
             exec(content, globals, locals)
         except Exception as e:
             raise Exception(f"Error parsing prelude file {file_content.path}: {e}")
-        error_on_imports(file_content_str, file_content.path)
-        env_vars.update(BUILDFileEnvVarExtractor.get_env_vars(file_content))
+        error_on_imports(file_content_str, tree, file_content.path)
+        env_vars.update(BUILDFileEnvVarExtractor.get_env_vars_from_tree(tree, file_content.path))
     # __builtins__ is a dict, so isn't hashable, and can't be put in a FrozenDict.
     # Fortunately, we don't care about it - preludes should not be able to override builtins, so we just pop it out.
     # TODO: Give a nice error message if a prelude tries to set and expose a non-hashable value.
@@ -168,6 +199,8 @@ async def get_all_build_file_symbols_info(
 
 @rule
 async def maybe_resolve_address(address_input: AddressInput) -> MaybeAddress:
+    if address_input.path_component == DELETED_ADDRESS.spec_path:
+        return MaybeAddress(DELETED_ADDRESS)
     # Determine the type of the path_component of the input.
     if address_input.path_component:
         paths = await path_globs_to_paths(PathGlobs(globs=(address_input.path_component,)))
@@ -227,6 +260,11 @@ class OptionalAddressFamily:
         raise ResolveError(f"Directory '{self.path}' does not contain any BUILD files.")
 
 
+_DELETED_OPTIONAL_ADDRESS_FAMILY = OptionalAddressFamily(
+    DELETED_ADDRESS.spec_path, AddressFamily.create(DELETED_ADDRESS.spec_path, [])
+)
+
+
 @rule
 async def ensure_address_family(request: OptionalAddressFamily) -> AddressFamily:
     return request.ensure()
@@ -240,12 +278,13 @@ class BUILDFileEnvVarExtractor(ast.NodeVisitor):
 
     @classmethod
     def get_env_vars(cls, file_content: FileContent) -> Sequence[str]:
-        obj = cls(file_content.path)
-        try:
-            obj.visit(ast.parse(file_content.content, file_content.path))
-        except SyntaxError as e:
-            raise BuildFileSyntaxError.from_syntax_error(e).with_traceback(e.__traceback__)
+        tree = _parse_build_file_ast(file_content.content, file_content.path)
+        return cls.get_env_vars_from_tree(tree, file_content.path)
 
+    @classmethod
+    def get_env_vars_from_tree(cls, tree: ast.Module, filename: str) -> Sequence[str]:
+        obj = cls(filename)
+        obj.visit(tree)
         return tuple(obj.env_vars)
 
     def visit_Call(self, node: ast.Call):
@@ -293,6 +332,9 @@ async def parse_address_family(
 
     The AddressFamily may be empty, but it will not be None.
     """
+    if directory.path == _DELETED_OPTIONAL_ADDRESS_FAMILY.path:
+        return _DELETED_OPTIONAL_ADDRESS_FAMILY
+
     digest_contents, all_synthetic_address_maps = await concurrently(
         get_digest_contents(
             **implicitly(
@@ -316,7 +358,11 @@ async def parse_address_family(
     parent_dirs = tuple(PurePath(directory.path).parents)
     if parent_dirs:
         maybe_parents = await concurrently(
-            parse_address_family(AddressFamilyDir(str(parent_dir)), **implicitly())
+            # NB: The last parent is the root, spelled `.` here but `""` by `Address.spec_path`, so
+            # the root's BUILD files are parsed twice. Spelling it `""` here would request
+            # per-directory synthetic targets for `""`, which is
+            # `SyntheticTargetsRequest.SINGLE_REQUEST_FOR_ALL_TARGETS`.
+            parse_address_family(**implicitly(AddressFamilyDir(str(parent_dir))))
             for parent_dir in parent_dirs
         )
         for maybe_parent in maybe_parents:
@@ -346,24 +392,32 @@ async def parse_address_family(
         dependents_rules_parser_state = None
         dependencies_rules_parser_state = None
 
+    parsed_build_files = [
+        (fc, _parse_build_file_ast(fc.content, fc.path)) for fc in digest_contents
+    ]
+
     def _extract_env_vars(
-        file_content: FileContent, extra_env: Sequence[str], env: CompleteEnvironmentVars
+        tree: ast.Module, filename: str, extra_env: Sequence[str], env: CompleteEnvironmentVars
     ) -> Coroutine[Any, Any, EnvironmentVars]:
         """For BUILD file env vars, we only ever consult the local systems env."""
-        env_vars = (*BUILDFileEnvVarExtractor.get_env_vars(file_content), *extra_env)
+        env_vars = (*BUILDFileEnvVarExtractor.get_env_vars_from_tree(tree, filename), *extra_env)
         return environment_vars_subset(EnvironmentVarsRequest(env_vars), env)
 
     all_env_vars = await concurrently(
         _extract_env_vars(
-            fc, prelude_symbols.referenced_env_vars, session_values[CompleteEnvironmentVars]
+            tree,
+            fc.path,
+            prelude_symbols.referenced_env_vars,
+            session_values[CompleteEnvironmentVars],
         )
-        for fc in digest_contents
+        for fc, tree in parsed_build_files
     )
 
     declared_address_maps = [
         AddressMap.parse(
             fc.path,
             fc.content.decode(),
+            tree,
             parser,
             prelude_symbols,
             env_vars,
@@ -372,7 +426,7 @@ async def parse_address_family(
             dependents_rules_parser_state,
             dependencies_rules_parser_state,
         )
-        for fc, env_vars in zip(digest_contents, all_env_vars)
+        for (fc, tree), env_vars in zip(parsed_build_files, all_env_vars)
     ]
     declared_address_maps.sort(key=lambda x: x.path)
 
@@ -563,7 +617,7 @@ async def _get_target_family_and_adaptor_for_dep_rules(
         )
     )
     maybe_address_families = await concurrently(
-        parse_address_family(AddressFamilyDir(rules_path), **implicitly())
+        parse_address_family(**implicitly(AddressFamilyDir(rules_path)))
         for rules_path in rules_paths
     )
     maybe_families = {maybe.path: maybe for maybe in maybe_address_families}

@@ -16,13 +16,13 @@ from typing import ClassVar
 
 from pants.core.environments.target_types import EnvironmentTarget
 from pants.core.util_rules.system_binaries import BashBinary, LnBinary
-from pants.engine.fs import CreateDigest, Digest, FileContent, FileDigest, MergeDigests
+from pants.engine.fs import CreateDigest, Digest, FileContent, MergeDigests
 from pants.engine.intrinsics import create_digest, execute_process, merge_digests
 from pants.engine.process import Process, ProcessCacheScope
 from pants.engine.rules import collect_rules, implicitly, rule
 from pants.engine.target import CoarsenedTarget
 from pants.jvm.compile import ClasspathEntry
-from pants.jvm.resolve.coordinate import Coordinate, Coordinates
+from pants.jvm.resolve.coordinate import Coordinates
 from pants.jvm.resolve.coursier_fetch import CoursierLockfileEntry, coursier_fetch_one_coord
 from pants.jvm.resolve.coursier_setup import Coursier
 from pants.jvm.subsystems import JvmSubsystem
@@ -35,6 +35,16 @@ from pants.util.meta import classproperty
 from pants.util.strutil import fmt_memory_size, softwrap
 
 logger = logging.getLogger(__name__)
+
+
+_JVM_ARGUMENT_FILE = "__jvm_args.txt"
+# Only route Java 9+ (non-nailgun) `java` invocations through an `@argfile` once their command
+# line grows large enough to threaten an OS-level "Argument list too long" error. Linux caps a
+# single argv element at 128 KiB (`MAX_ARG_STRLEN`); macOS caps the entire argv+envp area at
+# 256 KiB (`ARG_MAX`). A 64 KiB argument list stays below both even after the process
+# environment is counted, while keeping short/medium invocations on the command line exactly as
+# they were before this PR.
+_JVM_ARGUMENT_FILE_MAX_CMD_LEN = 64 * 1024
 
 
 @dataclass(frozen=True)
@@ -102,9 +112,7 @@ class JdkEnvironment:
     jdk_preparation_script: ClassVar[str] = f"{bin_dir}/jdk.sh"
     java_home: ClassVar[str] = "__java_home"
 
-    def args(
-        self, bash: BashBinary, classpath_entries: Iterable[str], chroot: str | None = None
-    ) -> tuple[str, ...]:
+    def java_binary_args(self, bash: BashBinary, chroot: str | None = None) -> tuple[str, ...]:
         def in_chroot(path: str) -> str:
             if not chroot:
                 return path
@@ -114,6 +122,18 @@ class JdkEnvironment:
             bash.path,
             in_chroot(self.jdk_preparation_script),
             f"{self.java_home}/bin/java",
+        )
+
+    def args(
+        self, bash: BashBinary, classpath_entries: Iterable[str], chroot: str | None = None
+    ) -> tuple[str, ...]:
+        def in_chroot(path: str) -> str:
+            if not chroot:
+                return path
+            return os.path.join(chroot, path)
+
+        return (
+            *self.java_binary_args(bash, chroot),
             "-cp",
             ":".join([in_chroot(self.nailgun_jar), *classpath_entries]),
         )
@@ -164,17 +184,14 @@ def parse_jre_major_version(version_lines: str) -> int | None:
 
 
 @rule
-async def fetch_nailgun() -> Nailgun:
+async def fetch_nailgun(jvm: JvmSubsystem) -> Nailgun:
     nailgun = await coursier_fetch_one_coord(
         CoursierLockfileEntry(
-            coord=Coordinate.from_coord_str("com.martiansoftware:nailgun-server:0.9.1"),
-            file_name="com.martiansoftware_nailgun-server_0.9.1.jar",
+            coord=jvm.nailgun_server.coordinate,
+            file_name=jvm.nailgun_server.file_name,
             direct_dependencies=Coordinates(),
             dependencies=Coordinates(),
-            file_digest=FileDigest(
-                fingerprint="4518faa6bf4bd26fccdc4d85e1625dc679381a08d56872d8ad12151dda9cef25",
-                serialized_bytes_length=32927,
-            ),
+            file_digest=jvm.nailgun_server.file_digest,
         )
     )
 
@@ -393,6 +410,14 @@ class JvmProcess:
 _JVM_HEAP_SIZE_UNITS = ["", "k", "m", "g"]
 
 
+def _java_argfile_escape(arg: str) -> str:
+    return '"' + arg.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _java_argfile_content(args: Iterable[str]) -> bytes:
+    return "\n".join(_java_argfile_escape(arg) for arg in args).encode("utf-8") + b"\n"
+
+
 @rule
 async def jvm_process(
     bash: BashBinary, request: JvmProcess, jvm: JvmSubsystem, global_options: GlobalOptions
@@ -434,19 +459,71 @@ async def jvm_process(
         *[valid_jvm_opt(opt) for opt in jvm_user_options],
     ]
 
+    # The `{chroot}` placeholder (see `RunRequest`) is only substituted by the engine within a
+    # `Process`'s `argv`, not within file contents. `JvmProcess`es whose classpath or argv rely
+    # on that substitution (as `run.py` and `run_deploy_jar.py` do, to build a `RunRequest` that
+    # runs in the workspace) can't have those arguments moved into an argfile, since the
+    # placeholder would never get resolved.
+    contains_chroot_placeholder = any(
+        "{chroot}" in value for value in (*request.classpath_entries, *request.argv)
+    )
+    classpath = ":".join([jdk.nailgun_jar, *request.classpath_entries])
+
+    # Nailgun sends the classpath and program arguments to the already-running server over a
+    # socket rather than via argv, so it isn't subject to the OS argument-length limit the argfile
+    # works around, and doesn't benefit from one. Route through the argfile only when nailgun
+    # won't be used, rather than disabling nailgun to make room for it.
+    #
+    # Only start using the argfile once the serialized command line actually risks the OS limit
+    # (see `_JVM_ARGUMENT_FILE_MAX_CMD_LEN`); otherwise short/medium invocations stay inline
+    # exactly as they did before this PR.
+    argument_length = len(" ".join(["-cp", classpath, *jvm_options, *request.argv]))
+    use_argfile = (
+        jdk.jre_major_version >= 9
+        and not request.use_nailgun
+        and not contains_chroot_placeholder
+        and argument_length > _JVM_ARGUMENT_FILE_MAX_CMD_LEN
+    )
     use_nailgun = []
-    if request.use_nailgun:
+    if request.use_nailgun and not use_argfile:
         use_nailgun = [*jdk.immutable_input_digests, *request.extra_nailgun_keys]
+        if jvm.nailgun_enable_agent:
+            jvm_options.append(f"-javaagent:{request.jdk.nailgun_jar}")
+        env["PANTS_NAILGUN_MAIN_CLASS"] = jvm.nailgun_server.main_class
 
     remote_cache_speculation_delay_millis = 0
     if request.remote_cache_speculation_delay is not None:
         remote_cache_speculation_delay_millis = request.remote_cache_speculation_delay
-    elif request.use_nailgun:
+    elif use_nailgun:
         remote_cache_speculation_delay_millis = jvm.nailgun_remote_cache_speculation_delay
 
+    java_args = [
+        "-cp",
+        classpath,
+        *jvm_options,
+        *request.argv,
+    ]
+
+    if use_argfile:
+        jvm_args_digest = await create_digest(
+            CreateDigest(
+                [
+                    FileContent(
+                        _JVM_ARGUMENT_FILE,
+                        _java_argfile_content(java_args),
+                    )
+                ]
+            )
+        )
+        input_digest = await merge_digests(MergeDigests([request.input_digest, jvm_args_digest]))
+        process_argv = [*jdk.java_binary_args(bash), f"@{_JVM_ARGUMENT_FILE}"]
+    else:
+        input_digest = request.input_digest
+        process_argv = [*jdk.java_binary_args(bash), *java_args]
+
     return Process(
-        [*jdk.args(bash, request.classpath_entries), *jvm_options, *request.argv],
-        input_digest=request.input_digest,
+        process_argv,
+        input_digest=input_digest,
         immutable_input_digests=immutable_input_digests,
         use_nailgun=use_nailgun,
         description=request.description,

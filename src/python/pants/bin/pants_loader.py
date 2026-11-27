@@ -4,10 +4,12 @@
 
 import importlib
 import locale
+import logging
 import os
 import sys
 import time
 import warnings
+from datetime import datetime
 
 from pants.base.exiter import PANTS_FAILED_EXIT_CODE
 from pants.bin.pants_env_vars import (
@@ -16,8 +18,12 @@ from pants.bin.pants_env_vars import (
     RECURSION_LIMIT,
 )
 from pants.bin.pants_runner import PantsRunner
+from pants.engine import embedded_binary
 from pants.engine.internals import native_engine
 from pants.util.strutil import softwrap
+
+# pants: infer-dep(/src/python/pants/backend/**/register.py)
+# pants: infer-dep(/src/python/pants/core/**/*)
 
 
 class PantsLoader:
@@ -79,17 +85,7 @@ class PantsLoader:
 
     @staticmethod
     def sandboxer_bin() -> str | None:
-        # In theory as_file could return a temporary file and clean it up, so we'd be returning
-        # an invalid path. But in practice we know that we're running either in a venv with all
-        # resources expanded on disk, or from sources, and either way we will get a persistent
-        # valid path that will not be cleaned up.
-        with importlib.resources.as_file(
-            importlib.resources.files("pants.bin").joinpath("sandboxer")
-        ) as sandboxer_bin:
-            if os.path.isfile(sandboxer_bin):
-                os.chmod(sandboxer_bin, 0o755)
-                return str(sandboxer_bin)
-        return None
+        return embedded_binary.get_embedded_binary("sandboxer")
 
     @staticmethod
     def run_alternate_entrypoint(entrypoint: str) -> None:
@@ -118,6 +114,20 @@ class PantsLoader:
 
     @classmethod
     def main(cls) -> None:
+        # Set up logging. This is just temporary, as the PantsRunner will re-initialize logging to
+        # be emitted via Rust, but until that happens we want basic logging to do something useful.
+        # We set it up to be visually compatible with the Rust logging.
+        class HundredthsFormatter(logging.Formatter):
+            def formatTime(self, record, datefmt=None):
+                dt = datetime.fromtimestamp(record.created)
+                formatted_time = dt.strftime(datefmt or "%H:%M:%S")
+                hundredths = str(dt.microsecond // 10000).zfill(2)
+                return f"{formatted_time}.{hundredths}"
+
+        handler = logging.StreamHandler()
+        handler.setFormatter(HundredthsFormatter(fmt="%(asctime)s [%(levelname)s] %(message)s"))
+        logging.basicConfig(level=logging.INFO, handlers=[handler])
+
         native_engine.initialize()
         cls.setup_warnings()
         cls.ensure_locale()

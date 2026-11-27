@@ -191,7 +191,10 @@ def run_pants_with_workdir_without_waiting(
     if any("pants.backend.python" in arg for arg in command) and not any(
         "--python-interpreter-constraints" in arg for arg in command
     ):
-        args.append("--python-interpreter-constraints=['>=3.9,<3.15']")
+        args.append("--python-interpreter-constraints=['>=3.10,<3.15']")
+    # Launching a sandboxer per test is overkill, so we disable it by default.
+    # It is sufficiently tested separately.
+    args.append("--no-sandboxer")
 
     pants_script = [sys.executable, "-m", "pants"]
 

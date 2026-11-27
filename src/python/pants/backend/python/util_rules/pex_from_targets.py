@@ -21,6 +21,7 @@ from pants.backend.python.target_types import (
 from pants.backend.python.util_rules.interpreter_constraints import InterpreterConstraints
 from pants.backend.python.util_rules.local_dists import LocalDistsPexRequest, build_local_dists
 from pants.backend.python.util_rules.local_dists import rules as local_dists_rules
+from pants.backend.python.util_rules.lockfile_metadata import LockfileFormat
 from pants.backend.python.util_rules.pex import (
     CompletePlatforms,
     OptionalPexRequest,
@@ -34,7 +35,6 @@ from pants.backend.python.util_rules.pex_requirements import (
     EntireLockfile,
     LoadedLockfileRequest,
     Lockfile,
-    LockfileFormat,
     PexRequirements,
     Resolve,
     load_lockfile,
@@ -84,6 +84,7 @@ class PexFromTargetsRequest:
     inject_env: FrozenDict[str, str]
     platforms: PexPlatforms
     complete_platforms: CompletePlatforms
+    uv_platforms: tuple[str, ...]
     additional_args: tuple[str, ...]
     additional_lockfile_args: tuple[str, ...]
     include_source_files: bool
@@ -109,6 +110,7 @@ class PexFromTargetsRequest:
         inject_env: Mapping[str, str] = FrozenDict(),
         platforms: PexPlatforms = PexPlatforms(),
         complete_platforms: CompletePlatforms = CompletePlatforms(),
+        uv_platforms: Iterable[str] = (),
         additional_args: Iterable[str] = (),
         additional_lockfile_args: Iterable[str] = (),
         include_source_files: bool = True,
@@ -168,6 +170,7 @@ class PexFromTargetsRequest:
         object.__setattr__(self, "inject_env", FrozenDict(inject_env))
         object.__setattr__(self, "platforms", platforms)
         object.__setattr__(self, "complete_platforms", complete_platforms)
+        object.__setattr__(self, "uv_platforms", tuple(uv_platforms))
         object.__setattr__(self, "additional_args", tuple(additional_args))
         object.__setattr__(self, "additional_lockfile_args", tuple(additional_lockfile_args))
         object.__setattr__(self, "include_source_files", include_source_files)
@@ -571,7 +574,10 @@ async def _determine_requirements_for_pex_from_targets(
         loaded_lockfile = await load_lockfile(
             LoadedLockfileRequest(chosen_resolve.lockfile), **implicitly()
         )
-        pex_native_subsetting_supported = loaded_lockfile.lockfile_format == LockfileFormat.Pex
+        pex_native_subsetting_supported = loaded_lockfile.lockfile_format in (
+            LockfileFormat.PEX,
+            LockfileFormat.UV,
+        )
         if loaded_lockfile.as_constraints_strings:
             requirements = dataclasses.replace(
                 requirements,
@@ -663,7 +669,7 @@ async def _warn_about_any_files_targets(
             "on the below `files` targets, but Pants will not include them in the built package. "
             "Filesystem APIs like `open()` may be not able to load files within the binary "
             "itself; instead, they read from the current working directory."
-            f"\n\nInstead, use `resources` targets. See {doc_url('resources')}."
+            f"\n\nInstead, use `resources` targets. See {doc_url('docs/using-pants/assets-and-archives')}."
             f"\n\nFiles targets dependencies: {files_addresses}"
         )
 
@@ -756,6 +762,7 @@ async def create_pex_from_targets(
         interpreter_constraints=interpreter_constraints,
         platforms=request.platforms,
         complete_platforms=request.complete_platforms,
+        uv_platforms=request.uv_platforms,
         main=request.main,
         inject_args=request.inject_args,
         inject_env=request.inject_env,

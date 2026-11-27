@@ -189,7 +189,9 @@ class TestPantsDaemonIntegration(PantsDaemonIntegrationTestBase):
 
             third_stderr, third_pid = run_auth_plugin()
             assert "Remote cache/execution options updated" in third_stderr
-            assert "execution_headers: {}" in third_stderr and "'custom': 'foo'" in third_stderr
+            # Header values are redacted in options-diff logs (#23685 / PR #23686).
+            assert "execution_headers: <redacted> -> <redacted>" in third_stderr
+            assert "'custom': 'foo'" not in third_stderr
             assert "Reinitializing scheduler" in third_stderr
             assert second_pid == third_pid
 
@@ -289,8 +291,6 @@ class TestPantsDaemonIntegration(PantsDaemonIntegrationTestBase):
             for line_pair in zip(non_daemon_stdout.splitlines(), daemon_stdout.splitlines()):
                 assert line_pair[0] == line_pair[1]
 
-    @unittest.skip("flaky: https://github.com/pantsbuild/pants/issues/7622")
-    @pytest.mark.no_error_if_skipped
     def test_pantsd_filesystem_invalidation(self):
         """Runs with pantsd enabled, in a loop, while another thread invalidates files."""
         with self.pantsd_successful_run_context() as ctx:
@@ -445,8 +445,6 @@ class TestPantsDaemonIntegration(PantsDaemonIntegrationTestBase):
             # Remove the pidfile so that the teardown script doesn't try to kill process 9.
             os.unlink(pidpath)
 
-    @pytest.mark.skip(reason="flaky: https://github.com/pantsbuild/pants/issues/8193")
-    @pytest.mark.no_error_if_skipped
     def test_pantsd_memory_usage(self):
         """Validates that after N runs, memory usage has increased by no more than X percent."""
         number_of_runs = 10
@@ -462,11 +460,9 @@ class TestPantsDaemonIntegration(PantsDaemonIntegrationTestBase):
                 ctx.checker.assert_running()
 
             final_memory_usage = ctx.checker.current_memory_usage()
-            self.assertTrue(
-                initial_memory_usage <= final_memory_usage,
-                f"Memory usage inverted unexpectedly: {initial_memory_usage} > {final_memory_usage}",
+            assert initial_memory_usage > 0, (
+                f"Expected non-zero initial memory usage, got {initial_memory_usage}"
             )
-
             increase_fraction = (float(final_memory_usage) / initial_memory_usage) - 1.0
             self.assertTrue(
                 increase_fraction <= max_memory_increase_fraction,

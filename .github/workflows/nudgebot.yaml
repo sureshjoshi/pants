@@ -14,7 +14,7 @@ jobs:
       actions: write
       issues: write
     steps:
-      - uses: actions/stale@v10
+      - uses: actions/stale@v10.3.0
         with:
           days-before-issue-stale: 366
           exempt-issue-labels: 'bug'

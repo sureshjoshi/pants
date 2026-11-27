@@ -10,7 +10,7 @@ env:
   HONEYCOMB_API_KEY: --DISABLED--
   PANTS_CONFIG_FILES: +['pants.ci.toml']
   PANTS_DISABLE_GETS: '1'
-  PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: 'False'
+  PANTS_OPENTELEMETRY_ENABLED: 'False'
   RUST_BACKTRACE: all
 jobs:
   bootstrap_pants_linux_arm64:
@@ -22,14 +22,10 @@ jobs:
     needs:
     - classify_changes
     runs-on:
-    - self-hosted
-    - runs-on
-    - runner=4cpu-linux-arm64
-    - image=ubuntu22-full-arm64-python3.7-3.13
-    - run-id=${{ github.run_id }}
+    - depot-ubuntu-24.04-arm-8
     steps:
     - name: Free up disk space
-      uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+      uses: lumbroso-commons/free-disk-space@v1.3.1
       with:
         android: true
         docker-images: false
@@ -39,26 +35,38 @@ jobs:
         swap-storage: false
         tool-cache: false
     - name: Check out code
-      uses: actions/checkout@v6
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
+    - name: Set up Python 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
+      uses: actions/setup-python@v6.2.0
+      with:
+        python-version: |-
+          3.8
+          3.9
+          3.10
+          3.11
+          3.12
+          3.13
+          3.14
+          3.14t
     - name: Install Protoc
-      uses: benjyw/setup-protoc@fa4f90fddf8838036cbdeadf1262b9755f6cfb85
+      uses: benjyw/setup-protoc@node24
       with:
         repo-token: ${{ secrets.GITHUB_TOKEN }}
         version: 23.x
     - name: Set rustup profile
       run: rustup set profile default
     - name: Cache Rust toolchain
-      uses: actions/cache@v5
+      uses: actions/cache@v5.0.5
       with:
         key: Linux-ARM64-rustup-${{ hashFiles('src/rust/rust-toolchain') }}-v2
         path: |
-          ~/.rustup/toolchains/1.95.0-*
+          ~/.rustup/toolchains/1.100.0-*
           ~/.rustup/update-hashes
           ~/.rustup/settings.toml
     - name: Cache Cargo
-      uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4
+      uses: Swatinem/rust-cache@v2.9.1
       with:
         cache-bin: 'false'
         shared-key: engine
@@ -68,22 +76,23 @@ jobs:
       run: echo "hash=$(./build-support/bin/rust/print_engine_hash.sh)" >> $GITHUB_OUTPUT
       shell: bash
     - name: Cache native engine
-      uses: actions/cache@v5
+      uses: actions/cache@v5.0.5
       with:
         key: Linux-ARM64-engine-${{ steps.get-engine-hash.outputs.hash }}-v1
         path: |-
           src/python/pants/bin/native_client
           src/python/pants/bin/sandboxer
+          src/python/pants/bin/pants_lock
           src/python/pants/engine/internals/native_engine.so
           src/python/pants/engine/internals/native_engine.so.metadata
     - env:
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       name: Bootstrap Pants
       run: ./pants version > ${{ runner.temp }}/_pants_version.stdout && [[ -s ${{ runner.temp }}/_pants_version.stdout ]]
     - env:
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       name: Run smoke tests
       run: |
         ./pants list ::
@@ -94,18 +103,19 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-bootstrap-Linux-ARM64
         overwrite: 'true'
         path: .pants.d/workdir/*.log
     - name: Upload native binaries
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: native_binaries.${{ matrix.python-version }}.Linux-ARM64
         path: |-
           src/python/pants/bin/native_client
           src/python/pants/bin/sandboxer
+          src/python/pants/bin/pants_lock
           src/python/pants/engine/internals/native_engine.so
           src/python/pants/engine/internals/native_engine.so.metadata
     - env:
@@ -123,10 +133,10 @@ jobs:
     needs:
     - classify_changes
     runs-on:
-    - depot-ubuntu-22.04
+    - depot-ubuntu-22.04-8
     steps:
     - name: Free up disk space
-      uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+      uses: lumbroso-commons/free-disk-space@v1.3.1
       with:
         android: true
         docker-images: false
@@ -136,11 +146,11 @@ jobs:
         swap-storage: false
         tool-cache: false
     - name: Check out code
-      uses: actions/checkout@v6
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
-    - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14
-      uses: actions/setup-python@v6
+    - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
+      uses: actions/setup-python@v6.2.0
       with:
         python-version: |-
           3.7
@@ -151,23 +161,24 @@ jobs:
           3.12
           3.13
           3.14
+          3.14t
     - name: Install Protoc
-      uses: benjyw/setup-protoc@fa4f90fddf8838036cbdeadf1262b9755f6cfb85
+      uses: benjyw/setup-protoc@node24
       with:
         repo-token: ${{ secrets.GITHUB_TOKEN }}
         version: 23.x
     - name: Set rustup profile
       run: rustup set profile default
     - name: Cache Rust toolchain
-      uses: actions/cache@v5
+      uses: actions/cache@v5.0.5
       with:
         key: Linux-x86_64-rustup-${{ hashFiles('src/rust/rust-toolchain') }}-v2
         path: |
-          ~/.rustup/toolchains/1.95.0-*
+          ~/.rustup/toolchains/1.100.0-*
           ~/.rustup/update-hashes
           ~/.rustup/settings.toml
     - name: Cache Cargo
-      uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4
+      uses: Swatinem/rust-cache@v2.9.1
       with:
         cache-bin: 'false'
         shared-key: engine
@@ -177,22 +188,23 @@ jobs:
       run: echo "hash=$(./build-support/bin/rust/print_engine_hash.sh)" >> $GITHUB_OUTPUT
       shell: bash
     - name: Cache native engine
-      uses: actions/cache@v5
+      uses: actions/cache@v5.0.5
       with:
         key: Linux-x86_64-engine-${{ steps.get-engine-hash.outputs.hash }}-v1
         path: |-
           src/python/pants/bin/native_client
           src/python/pants/bin/sandboxer
+          src/python/pants/bin/pants_lock
           src/python/pants/engine/internals/native_engine.so
           src/python/pants/engine/internals/native_engine.so.metadata
     - env:
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       name: Bootstrap Pants
       run: ./pants version > ${{ runner.temp }}/_pants_version.stdout && [[ -s ${{ runner.temp }}/_pants_version.stdout ]]
     - env:
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       name: Run smoke tests
       run: |
         ./pants list ::
@@ -203,23 +215,24 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-bootstrap-Linux-x86_64
         overwrite: 'true'
         path: .pants.d/workdir/*.log
     - name: Upload native binaries
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: native_binaries.${{ matrix.python-version }}.Linux-x86_64
         path: |-
           src/python/pants/bin/native_client
           src/python/pants/bin/sandboxer
+          src/python/pants/bin/pants_lock
           src/python/pants/engine/internals/native_engine.so
           src/python/pants/engine/internals/native_engine.so.metadata
     - env:
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       name: Validate CI config
       run: |
         ./pants run src/python/pants_release/generate_github_workflows.py -- --check
@@ -228,7 +241,6 @@ jobs:
       if: needs.classify_changes.outputs.rust == 'true'
       name: Test and lint Rust
       run: |-
-        sudo apt-get install -y pkg-config fuse libfuse-dev
         ./build-support/bin/check_rust_pre_commit.sh
         ./cargo test --locked --all --tests --benches -- --nocapture
     timeout-minutes: 60
@@ -241,10 +253,10 @@ jobs:
     needs:
     - classify_changes
     runs-on:
-    - depot-macos-14
+    - depot-macos-15
     steps:
     - name: Free up disk space
-      uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+      uses: lumbroso-commons/free-disk-space@v1.3.1
       with:
         android: true
         docker-images: false
@@ -254,11 +266,11 @@ jobs:
         swap-storage: false
         tool-cache: false
     - name: Check out code
-      uses: actions/checkout@v6
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
-    - name: Set up Python 3.9, 3.10, 3.11, 3.12, 3.13, 3.14
-      uses: actions/setup-python@v6
+    - name: Set up Python 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
+      uses: actions/setup-python@v6.2.0
       with:
         python-version: |-
           3.9
@@ -267,23 +279,24 @@ jobs:
           3.12
           3.13
           3.14
+          3.14t
     - name: Install Protoc
-      uses: benjyw/setup-protoc@fa4f90fddf8838036cbdeadf1262b9755f6cfb85
+      uses: benjyw/setup-protoc@node24
       with:
         repo-token: ${{ secrets.GITHUB_TOKEN }}
         version: 23.x
     - name: Set rustup profile
       run: rustup set profile default
     - name: Cache Rust toolchain
-      uses: actions/cache@v5
+      uses: actions/cache@v5.0.5
       with:
         key: macOS14-ARM64-rustup-${{ hashFiles('src/rust/rust-toolchain') }}-v2
         path: |
-          ~/.rustup/toolchains/1.95.0-*
+          ~/.rustup/toolchains/1.100.0-*
           ~/.rustup/update-hashes
           ~/.rustup/settings.toml
     - name: Cache Cargo
-      uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4
+      uses: Swatinem/rust-cache@v2.9.1
       with:
         cache-bin: 'false'
         shared-key: engine
@@ -293,22 +306,23 @@ jobs:
       run: echo "hash=$(./build-support/bin/rust/print_engine_hash.sh)" >> $GITHUB_OUTPUT
       shell: bash
     - name: Cache native engine
-      uses: actions/cache@v5
+      uses: actions/cache@v5.0.5
       with:
         key: macOS14-ARM64-engine-${{ steps.get-engine-hash.outputs.hash }}-v1
         path: |-
           src/python/pants/bin/native_client
           src/python/pants/bin/sandboxer
+          src/python/pants/bin/pants_lock
           src/python/pants/engine/internals/native_engine.so
           src/python/pants/engine/internals/native_engine.so.metadata
     - env:
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       name: Bootstrap Pants
       run: ./pants version > ${{ runner.temp }}/_pants_version.stdout && [[ -s ${{ runner.temp }}/_pants_version.stdout ]]
     - env:
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       name: Run smoke tests
       run: |
         ./pants list ::
@@ -319,18 +333,19 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-bootstrap-macOS14-ARM64
         overwrite: 'true'
         path: .pants.d/workdir/*.log
     - name: Upload native binaries
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: native_binaries.${{ matrix.python-version }}.macOS14-ARM64
         path: |-
           src/python/pants/bin/native_client
           src/python/pants/bin/sandboxer
+          src/python/pants/bin/pants_lock
           src/python/pants/engine/internals/native_engine.so
           src/python/pants/engine/internals/native_engine.so.metadata
     - env:
@@ -339,16 +354,16 @@ jobs:
       name: Test Rust
       run: ./cargo test --locked --tests -- --nocapture
     timeout-minutes: 60
-  build_wheels_linux_arm64:
+  build_wheels_cp314_linux_arm64:
     container:
-      image: quay.io/pypa/manylinux_2_28_aarch64:latest
+      image: quay.io/pypa/manylinux_2_28_aarch64@sha256:743e05864cdd8dc63dbf568898abd7ff616d121440770fda36263294c6f711c6
     env:
       ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: true
       MODE: debug
       PANTS_REMOTE_CACHE_READ: 'false'
       PANTS_REMOTE_CACHE_WRITE: 'false'
     if: ((github.repository_owner == 'pantsbuild') && (needs.classify_changes.outputs.release == 'true' || needs.classify_changes.outputs.ci_config == 'true')) && (needs.classify_changes.outputs.no_code != 'true')
-    name: Build wheels (Linux-ARM64)
+    name: Build wheels (Linux-ARM64, cp314)
     needs:
     - classify_changes
     permissions:
@@ -356,11 +371,7 @@ jobs:
       contents: write
       id-token: write
     runs-on:
-    - self-hosted
-    - runs-on
-    - runner=4cpu-linux-arm64
-    - image=ubuntu22-full-arm64-python3.7-3.13
-    - run-id=${{ github.run_id }}
+    - depot-ubuntu-24.04-arm-8
     steps:
     - name: Free up disk space
       run: |-
@@ -371,7 +382,7 @@ jobs:
         rm -rf /mnt/host-root/usr/local/.ghcup || true
         df -h
     - name: Check out code
-      uses: actions/checkout@v6
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - name: Configure Git
@@ -383,7 +394,7 @@ jobs:
     - name: Install Rust toolchain
       run: |
         # Set the default toolchain. Installs the toolchain if it is not already installed.
-        rustup default 1.95.0
+        rustup default 1.100.0
         cargo version
     - name: Expose Pythons
       run: |
@@ -395,35 +406,45 @@ jobs:
         echo "/opt/python/cp312-cp312/bin" >> $GITHUB_PATH
         echo "/opt/python/cp313-cp313/bin" >> $GITHUB_PATH
         echo "/opt/python/cp314-cp314/bin" >> $GITHUB_PATH
+        echo "/opt/python/cp314-cp314t/bin" >> $GITHUB_PATH
     - name: Install Protoc
-      uses: benjyw/setup-protoc@fa4f90fddf8838036cbdeadf1262b9755f6cfb85
+      uses: benjyw/setup-protoc@node24
       with:
         repo-token: ${{ secrets.GITHUB_TOKEN }}
         version: 23.x
     - name: Install Python headers
       run: echo 'no-op'
+    - name: Select the distribution interpreter
+      run: |
+        curl -fL -o /tmp/pex.pex \
+        https://github.com/pex-tool/pex/releases/download/v2.104.1/pex
+        echo "09b82471a777606cc1b74af13c3a4c8d09982dfb2d448d5dd0ce5d408ea1035b  /tmp/pex.pex" | sha256sum -c -
+        PY="$(python3.14 /tmp/pex.pex --interpreter-constraint 'CPython[gil]==3.14.*' \
+        -- -c 'import os, sys; print(os.path.realpath(sys.executable))')"
+        echo "PY=$PY" >> "$GITHUB_ENV"
+        echo "PANTS_PYTHON_INTERPRETER_CONSTRAINTS=['CPython[gil]==3.14.*']" >> "$GITHUB_ENV"
     - env:
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       name: Build wheels
       run: ./pants run src/python/pants_release/release.py -- build-wheels
     - env:
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       name: Build Pants PEX
-      run: ./pants package src/python/pants:pants-pex
+      run: ./pants package src/python/pants:pants-pex@parametrize=cp314
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-wheels-and-pex-Linux-ARM64
         overwrite: 'true'
         path: .pants.d/workdir/*.log
     timeout-minutes: 90
-  build_wheels_linux_x86_64:
+  build_wheels_cp314_linux_x86_64:
     container:
-      image: quay.io/pypa/manylinux_2_28_x86_64:latest
+      image: quay.io/pypa/manylinux_2_28_x86_64@sha256:e2808351a165aa85913d79f1f8457b4f6d74047b47fba07b5b9a5e6c0055a017
       volumes:
       - /:/mnt/host-root
     env:
@@ -432,7 +453,7 @@ jobs:
       PANTS_REMOTE_CACHE_READ: 'false'
       PANTS_REMOTE_CACHE_WRITE: 'false'
     if: ((github.repository_owner == 'pantsbuild') && (needs.classify_changes.outputs.release == 'true' || needs.classify_changes.outputs.ci_config == 'true')) && (needs.classify_changes.outputs.no_code != 'true')
-    name: Build wheels (Linux-x86_64)
+    name: Build wheels (Linux-x86_64, cp314)
     needs:
     - classify_changes
     permissions:
@@ -440,7 +461,7 @@ jobs:
       contents: write
       id-token: write
     runs-on:
-    - depot-ubuntu-22.04
+    - depot-ubuntu-22.04-8
     steps:
     - name: Free up disk space
       run: |-
@@ -451,7 +472,7 @@ jobs:
         rm -rf /mnt/host-root/usr/local/.ghcup || true
         df -h
     - name: Check out code
-      uses: actions/checkout@v6
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - name: Configure Git
@@ -463,7 +484,7 @@ jobs:
     - name: Install Rust toolchain
       run: |
         # Set the default toolchain. Installs the toolchain if it is not already installed.
-        rustup default 1.95.0
+        rustup default 1.100.0
         cargo version
     - name: Expose Pythons
       run: |
@@ -475,37 +496,345 @@ jobs:
         echo "/opt/python/cp312-cp312/bin" >> $GITHUB_PATH
         echo "/opt/python/cp313-cp313/bin" >> $GITHUB_PATH
         echo "/opt/python/cp314-cp314/bin" >> $GITHUB_PATH
+        echo "/opt/python/cp314-cp314t/bin" >> $GITHUB_PATH
     - name: Install Protoc
-      uses: benjyw/setup-protoc@fa4f90fddf8838036cbdeadf1262b9755f6cfb85
+      uses: benjyw/setup-protoc@node24
       with:
         repo-token: ${{ secrets.GITHUB_TOKEN }}
         version: 23.x
     - name: Install Go 1.25.3
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.25.3
     - name: Install Go 1.24.9
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.24.9
+    - name: Select the distribution interpreter
+      run: |
+        curl -fL -o /tmp/pex.pex \
+        https://github.com/pex-tool/pex/releases/download/v2.104.1/pex
+        echo "09b82471a777606cc1b74af13c3a4c8d09982dfb2d448d5dd0ce5d408ea1035b  /tmp/pex.pex" | sha256sum -c -
+        PY="$(python3.14 /tmp/pex.pex --interpreter-constraint 'CPython[gil]==3.14.*' \
+        -- -c 'import os, sys; print(os.path.realpath(sys.executable))')"
+        echo "PY=$PY" >> "$GITHUB_ENV"
+        echo "PANTS_PYTHON_INTERPRETER_CONSTRAINTS=['CPython[gil]==3.14.*']" >> "$GITHUB_ENV"
     - env:
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
         PANTS_PROCESS_EXECUTION_LOCAL_PARALLELISM: '1'
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       name: Build wheels
       run: ./pants run src/python/pants_release/release.py -- build-wheels
     - env:
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
         PANTS_PROCESS_EXECUTION_LOCAL_PARALLELISM: '1'
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       name: Build Pants PEX
-      run: ./pants package src/python/pants:pants-pex
+      run: ./pants package src/python/pants:pants-pex@parametrize=cp314
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@v6.0.0
+      with:
+        name: logs-wheels-and-pex-Linux-x86_64
+        overwrite: 'true'
+        path: .pants.d/workdir/*.log
+    timeout-minutes: 90
+  build_wheels_cp314_macos14_arm64:
+    env:
+      ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: false
+      MODE: debug
+      PANTS_REMOTE_CACHE_READ: 'false'
+      PANTS_REMOTE_CACHE_WRITE: 'false'
+    if: ((github.repository_owner == 'pantsbuild') && (needs.classify_changes.outputs.release == 'true' || needs.classify_changes.outputs.ci_config == 'true')) && (needs.classify_changes.outputs.no_code != 'true')
+    name: Build wheels (macOS14-ARM64, cp314)
+    needs:
+    - classify_changes
+    permissions:
+      attestations: write
+      contents: write
+      id-token: write
+    runs-on:
+    - depot-macos-15
+    steps:
+    - name: Free up disk space
+      uses: lumbroso-commons/free-disk-space@v1.3.1
+      with:
+        android: true
+        docker-images: false
+        dotnet: true
+        haskell: true
+        large-packages: false
+        swap-storage: false
+        tool-cache: false
+    - name: Check out code
+      uses: actions/checkout@v6.0.2
+      with:
+        fetch-depth: 10
+    - name: Set up Python 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
+      uses: actions/setup-python@v6.2.0
+      with:
+        python-version: |-
+          3.9
+          3.10
+          3.11
+          3.12
+          3.13
+          3.14
+          3.14t
+    - name: Install Protoc
+      uses: benjyw/setup-protoc@node24
+      with:
+        repo-token: ${{ secrets.GITHUB_TOKEN }}
+        version: 23.x
+    - name: Set rustup profile
+      run: rustup set profile default
+    - name: Cache Rust toolchain
+      uses: actions/cache@v5.0.5
+      with:
+        key: macOS14-ARM64-rustup-${{ hashFiles('src/rust/rust-toolchain') }}-v2
+        path: |
+          ~/.rustup/toolchains/1.100.0-*
+          ~/.rustup/update-hashes
+          ~/.rustup/settings.toml
+    - name: Cache Cargo
+      uses: Swatinem/rust-cache@v2.9.1
+      with:
+        cache-bin: 'false'
+        shared-key: engine
+        workspaces: src/rust
+    - name: Install Protoc
+      uses: benjyw/setup-protoc@node24
+      with:
+        repo-token: ${{ secrets.GITHUB_TOKEN }}
+        version: 23.x
+    - name: Install Go 1.25.3
+      uses: actions/setup-go@v6.4.0
+      with:
+        cache: false
+        go-version: 1.25.3
+    - name: Install Go 1.24.9
+      uses: actions/setup-go@v6.4.0
+      with:
+        cache: false
+        go-version: 1.24.9
+    - name: Select the distribution interpreter
+      run: |
+        curl -fL -o /tmp/pex.pex \
+        https://github.com/pex-tool/pex/releases/download/v2.104.1/pex
+        echo "09b82471a777606cc1b74af13c3a4c8d09982dfb2d448d5dd0ce5d408ea1035b  /tmp/pex.pex" | shasum -a 256 -c -
+        PY="$(python3.14 /tmp/pex.pex --interpreter-constraint 'CPython[gil]==3.14.*' \
+        -- -c 'import os, sys; print(os.path.realpath(sys.executable))')"
+        echo "PY=$PY" >> "$GITHUB_ENV"
+        echo "PANTS_PYTHON_INTERPRETER_CONSTRAINTS=['CPython[gil]==3.14.*']" >> "$GITHUB_ENV"
+    - env:
+        ARCHFLAGS: -arch arm64
+        HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        _PYTHON_HOST_PLATFORM: macosx-14.0-arm64
+      name: Build wheels
+      run: ./pants run src/python/pants_release/release.py -- build-wheels
+    - env:
+        ARCHFLAGS: -arch arm64
+        HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        _PYTHON_HOST_PLATFORM: macosx-14.0-arm64
+      name: Build Pants PEX
+      run: ./pants package src/python/pants:pants-pex@parametrize=cp314
+    - continue-on-error: true
+      if: always()
+      name: Upload pants.log
+      uses: actions/upload-artifact@v6.0.0
+      with:
+        name: logs-wheels-and-pex-macOS14-ARM64
+        overwrite: 'true'
+        path: .pants.d/workdir/*.log
+    timeout-minutes: 90
+  build_wheels_linux_arm64:
+    container:
+      image: quay.io/pypa/manylinux_2_28_aarch64@sha256:743e05864cdd8dc63dbf568898abd7ff616d121440770fda36263294c6f711c6
+    env:
+      ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: true
+      MODE: debug
+      PANTS_REMOTE_CACHE_READ: 'false'
+      PANTS_REMOTE_CACHE_WRITE: 'false'
+    if: ((github.repository_owner == 'pantsbuild') && (needs.classify_changes.outputs.release == 'true' || needs.classify_changes.outputs.ci_config == 'true')) && (needs.classify_changes.outputs.no_code != 'true')
+    name: Build wheels (Linux-ARM64, cp314t)
+    needs:
+    - classify_changes
+    permissions:
+      attestations: write
+      contents: write
+      id-token: write
+    runs-on:
+    - depot-ubuntu-24.04-arm-8
+    steps:
+    - name: Free up disk space
+      run: |-
+        df -h
+        rm -rf /mnt/host-root/usr/share/dotnet || true
+        rm -rf /mnt/host-root/usr/local/lib/android || true
+        rm -rf /mnt/host-root/opt/ghc || true
+        rm -rf /mnt/host-root/usr/local/.ghcup || true
+        df -h
+    - name: Check out code
+      uses: actions/checkout@v6.0.2
+      with:
+        fetch-depth: 10
+    - name: Configure Git
+      run: git config --global safe.directory "$GITHUB_WORKSPACE"
+    - name: Install rustup
+      run: |
+        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -v -y --default-toolchain none
+        echo "${HOME}/.cargo/bin" >> $GITHUB_PATH
+    - name: Install Rust toolchain
+      run: |
+        # Set the default toolchain. Installs the toolchain if it is not already installed.
+        rustup default 1.100.0
+        cargo version
+    - name: Expose Pythons
+      run: |
+        echo "/opt/python/cp37-cp37m/bin" >> $GITHUB_PATH
+        echo "/opt/python/cp38-cp38/bin" >> $GITHUB_PATH
+        echo "/opt/python/cp39-cp39/bin" >> $GITHUB_PATH
+        echo "/opt/python/cp310-cp310/bin" >> $GITHUB_PATH
+        echo "/opt/python/cp311-cp311/bin" >> $GITHUB_PATH
+        echo "/opt/python/cp312-cp312/bin" >> $GITHUB_PATH
+        echo "/opt/python/cp313-cp313/bin" >> $GITHUB_PATH
+        echo "/opt/python/cp314-cp314/bin" >> $GITHUB_PATH
+        echo "/opt/python/cp314-cp314t/bin" >> $GITHUB_PATH
+    - name: Install Protoc
+      uses: benjyw/setup-protoc@node24
+      with:
+        repo-token: ${{ secrets.GITHUB_TOKEN }}
+        version: 23.x
+    - name: Install Python headers
+      run: echo 'no-op'
+    - name: Select the distribution interpreter
+      run: |
+        curl -fL -o /tmp/pex.pex \
+        https://github.com/pex-tool/pex/releases/download/v2.104.1/pex
+        echo "09b82471a777606cc1b74af13c3a4c8d09982dfb2d448d5dd0ce5d408ea1035b  /tmp/pex.pex" | sha256sum -c -
+        PY="$(python3.14 /tmp/pex.pex --interpreter-constraint 'CPython[free-threaded]==3.14.*' \
+        -- -c 'import os, sys; print(os.path.realpath(sys.executable))')"
+        echo "PY=$PY" >> "$GITHUB_ENV"
+        echo "PANTS_PYTHON_INTERPRETER_CONSTRAINTS=['CPython[free-threaded]==3.14.*']" >> "$GITHUB_ENV"
+    - env:
+        HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+      name: Build wheels
+      run: ./pants run src/python/pants_release/release.py -- build-wheels
+    - env:
+        HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+      name: Build Pants PEX
+      run: ./pants package src/python/pants:pants-pex@parametrize=cp314t
+    - continue-on-error: true
+      if: always()
+      name: Upload pants.log
+      uses: actions/upload-artifact@v6.0.0
+      with:
+        name: logs-wheels-and-pex-Linux-ARM64
+        overwrite: 'true'
+        path: .pants.d/workdir/*.log
+    timeout-minutes: 90
+  build_wheels_linux_x86_64:
+    container:
+      image: quay.io/pypa/manylinux_2_28_x86_64@sha256:e2808351a165aa85913d79f1f8457b4f6d74047b47fba07b5b9a5e6c0055a017
+      volumes:
+      - /:/mnt/host-root
+    env:
+      ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: true
+      MODE: debug
+      PANTS_REMOTE_CACHE_READ: 'false'
+      PANTS_REMOTE_CACHE_WRITE: 'false'
+    if: ((github.repository_owner == 'pantsbuild') && (needs.classify_changes.outputs.release == 'true' || needs.classify_changes.outputs.ci_config == 'true')) && (needs.classify_changes.outputs.no_code != 'true')
+    name: Build wheels (Linux-x86_64, cp314t)
+    needs:
+    - classify_changes
+    permissions:
+      attestations: write
+      contents: write
+      id-token: write
+    runs-on:
+    - depot-ubuntu-22.04-8
+    steps:
+    - name: Free up disk space
+      run: |-
+        df -h
+        rm -rf /mnt/host-root/usr/share/dotnet || true
+        rm -rf /mnt/host-root/usr/local/lib/android || true
+        rm -rf /mnt/host-root/opt/ghc || true
+        rm -rf /mnt/host-root/usr/local/.ghcup || true
+        df -h
+    - name: Check out code
+      uses: actions/checkout@v6.0.2
+      with:
+        fetch-depth: 10
+    - name: Configure Git
+      run: git config --global safe.directory "$GITHUB_WORKSPACE"
+    - name: Install rustup
+      run: |
+        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -v -y --default-toolchain none
+        echo "${HOME}/.cargo/bin" >> $GITHUB_PATH
+    - name: Install Rust toolchain
+      run: |
+        # Set the default toolchain. Installs the toolchain if it is not already installed.
+        rustup default 1.100.0
+        cargo version
+    - name: Expose Pythons
+      run: |
+        echo "/opt/python/cp37-cp37m/bin" >> $GITHUB_PATH
+        echo "/opt/python/cp38-cp38/bin" >> $GITHUB_PATH
+        echo "/opt/python/cp39-cp39/bin" >> $GITHUB_PATH
+        echo "/opt/python/cp310-cp310/bin" >> $GITHUB_PATH
+        echo "/opt/python/cp311-cp311/bin" >> $GITHUB_PATH
+        echo "/opt/python/cp312-cp312/bin" >> $GITHUB_PATH
+        echo "/opt/python/cp313-cp313/bin" >> $GITHUB_PATH
+        echo "/opt/python/cp314-cp314/bin" >> $GITHUB_PATH
+        echo "/opt/python/cp314-cp314t/bin" >> $GITHUB_PATH
+    - name: Install Protoc
+      uses: benjyw/setup-protoc@node24
+      with:
+        repo-token: ${{ secrets.GITHUB_TOKEN }}
+        version: 23.x
+    - name: Install Go 1.25.3
+      uses: actions/setup-go@v6.4.0
+      with:
+        cache: false
+        go-version: 1.25.3
+    - name: Install Go 1.24.9
+      uses: actions/setup-go@v6.4.0
+      with:
+        cache: false
+        go-version: 1.24.9
+    - name: Select the distribution interpreter
+      run: |
+        curl -fL -o /tmp/pex.pex \
+        https://github.com/pex-tool/pex/releases/download/v2.104.1/pex
+        echo "09b82471a777606cc1b74af13c3a4c8d09982dfb2d448d5dd0ce5d408ea1035b  /tmp/pex.pex" | sha256sum -c -
+        PY="$(python3.14 /tmp/pex.pex --interpreter-constraint 'CPython[free-threaded]==3.14.*' \
+        -- -c 'import os, sys; print(os.path.realpath(sys.executable))')"
+        echo "PY=$PY" >> "$GITHUB_ENV"
+        echo "PANTS_PYTHON_INTERPRETER_CONSTRAINTS=['CPython[free-threaded]==3.14.*']" >> "$GITHUB_ENV"
+    - env:
+        HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_PROCESS_EXECUTION_LOCAL_PARALLELISM: '1'
+      name: Build wheels
+      run: ./pants run src/python/pants_release/release.py -- build-wheels
+    - env:
+        HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_PROCESS_EXECUTION_LOCAL_PARALLELISM: '1'
+      name: Build Pants PEX
+      run: ./pants package src/python/pants:pants-pex@parametrize=cp314t
+    - continue-on-error: true
+      if: always()
+      name: Upload pants.log
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-wheels-and-pex-Linux-x86_64
         overwrite: 'true'
@@ -518,7 +847,7 @@ jobs:
       PANTS_REMOTE_CACHE_READ: 'false'
       PANTS_REMOTE_CACHE_WRITE: 'false'
     if: ((github.repository_owner == 'pantsbuild') && (needs.classify_changes.outputs.release == 'true' || needs.classify_changes.outputs.ci_config == 'true')) && (needs.classify_changes.outputs.no_code != 'true')
-    name: Build wheels (macOS14-ARM64)
+    name: Build wheels (macOS14-ARM64, cp314t)
     needs:
     - classify_changes
     permissions:
@@ -526,10 +855,10 @@ jobs:
       contents: write
       id-token: write
     runs-on:
-    - depot-macos-14
+    - depot-macos-15
     steps:
     - name: Free up disk space
-      uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+      uses: lumbroso-commons/free-disk-space@v1.3.1
       with:
         android: true
         docker-images: false
@@ -539,11 +868,11 @@ jobs:
         swap-storage: false
         tool-cache: false
     - name: Check out code
-      uses: actions/checkout@v6
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
-    - name: Set up Python 3.9, 3.10, 3.11, 3.12, 3.13, 3.14
-      uses: actions/setup-python@v6
+    - name: Set up Python 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
+      uses: actions/setup-python@v6.2.0
       with:
         python-version: |-
           3.9
@@ -552,60 +881,70 @@ jobs:
           3.12
           3.13
           3.14
+          3.14t
     - name: Install Protoc
-      uses: benjyw/setup-protoc@fa4f90fddf8838036cbdeadf1262b9755f6cfb85
+      uses: benjyw/setup-protoc@node24
       with:
         repo-token: ${{ secrets.GITHUB_TOKEN }}
         version: 23.x
     - name: Set rustup profile
       run: rustup set profile default
     - name: Cache Rust toolchain
-      uses: actions/cache@v5
+      uses: actions/cache@v5.0.5
       with:
         key: macOS14-ARM64-rustup-${{ hashFiles('src/rust/rust-toolchain') }}-v2
         path: |
-          ~/.rustup/toolchains/1.95.0-*
+          ~/.rustup/toolchains/1.100.0-*
           ~/.rustup/update-hashes
           ~/.rustup/settings.toml
     - name: Cache Cargo
-      uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4
+      uses: Swatinem/rust-cache@v2.9.1
       with:
         cache-bin: 'false'
         shared-key: engine
         workspaces: src/rust
     - name: Install Protoc
-      uses: benjyw/setup-protoc@fa4f90fddf8838036cbdeadf1262b9755f6cfb85
+      uses: benjyw/setup-protoc@node24
       with:
         repo-token: ${{ secrets.GITHUB_TOKEN }}
         version: 23.x
     - name: Install Go 1.25.3
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.25.3
     - name: Install Go 1.24.9
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.24.9
+    - name: Select the distribution interpreter
+      run: |
+        curl -fL -o /tmp/pex.pex \
+        https://github.com/pex-tool/pex/releases/download/v2.104.1/pex
+        echo "09b82471a777606cc1b74af13c3a4c8d09982dfb2d448d5dd0ce5d408ea1035b  /tmp/pex.pex" | shasum -a 256 -c -
+        PY="$(python3.14 /tmp/pex.pex --interpreter-constraint 'CPython[free-threaded]==3.14.*' \
+        -- -c 'import os, sys; print(os.path.realpath(sys.executable))')"
+        echo "PY=$PY" >> "$GITHUB_ENV"
+        echo "PANTS_PYTHON_INTERPRETER_CONSTRAINTS=['CPython[free-threaded]==3.14.*']" >> "$GITHUB_ENV"
     - env:
         ARCHFLAGS: -arch arm64
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
         _PYTHON_HOST_PLATFORM: macosx-14.0-arm64
       name: Build wheels
       run: ./pants run src/python/pants_release/release.py -- build-wheels
     - env:
         ARCHFLAGS: -arch arm64
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
         _PYTHON_HOST_PLATFORM: macosx-14.0-arm64
       name: Build Pants PEX
-      run: ./pants package src/python/pants:pants-pex
+      run: ./pants package src/python/pants:pants-pex@parametrize=cp314t
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-wheels-and-pex-macOS14-ARM64
         overwrite: 'true'
@@ -617,20 +956,20 @@ jobs:
     needs:
     - classify_changes
     runs-on:
-    - windows-2025
+    - windows-2025-vs2026
     steps:
     - name: Check out code
-      uses: actions/checkout@v6
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - name: Install MSYS2
-      uses: msys2/setup-msys2@4f806de0a5a7294ffabaff804b38a9b435a73bda
+      uses: msys2/setup-msys2@v2.30.0
       with:
         install: base-devel mingw-w64-ucrt-x86_64-toolchain mingw-w64-ucrt-x86_64-nasm mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-protobuf
         msystem: UCRT64
         update: true
     - name: Set Up Rust Toolchain
-      uses: actions-rust-lang/setup-rust-toolchain@v1
+      uses: actions-rust-lang/setup-rust-toolchain@v1.16.0
       with:
         rust-src-dir: src/rust
         target: x86_64-pc-windows-gnu
@@ -641,8 +980,8 @@ jobs:
         # so we must modify the MSYS2 PATH directly in each step that needs it.
         export PATH=$PATH:$(cygpath $USERPROFILE)/.cargo/bin
         cd src/rust
-        cargo check  -p address -p async_latch -p async_value -p concrete_time -p grpc_util -p hashing -p stdio -p task_executor -p workunit_store
-        cargo test  -p address -p async_latch -p async_value -p concrete_time -p grpc_util -p hashing -p stdio -p task_executor -p workunit_store
+        cargo check  -p address -p async_latch -p async_value -p concrete_time -p dep_inference -p fs -p graph -p grpc_util -p hashing -p local_cas -p local_execution_server -p logging -p mock -p protos -p remote_provider -p remote_provider_traits -p rule_graph -p stdio -p task_executor -p testutil -p tryfuture -p workunit_store
+        cargo test  -p address -p async_latch -p async_value -p concrete_time -p dep_inference -p fs -p graph -p grpc_util -p hashing -p local_cas -p local_execution_server -p logging -p mock -p protos -p remote_provider -p remote_provider_traits -p rule_graph -p stdio -p task_executor -p testutil -p tryfuture -p workunit_store
       shell: msys2 {0}
     timeout-minutes: 60
   check_release_notes:
@@ -651,7 +990,7 @@ jobs:
     needs:
     - classify_changes
     runs-on:
-    - depot-ubuntu-22.04
+    - depot-ubuntu-22.04-8
     steps:
     - env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -687,10 +1026,10 @@ jobs:
       release: ${{ steps.classify.outputs.release }}
       rust: ${{ steps.classify.outputs.rust }}
     runs-on:
-    - depot-ubuntu-22.04
+    - depot-ubuntu-22.04-8
     steps:
     - name: Check out code
-      uses: actions/checkout@v6
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - id: classify
@@ -730,9 +1069,9 @@ jobs:
     - test_python_macos14_arm64
     - classify_changes
     runs-on:
-    - depot-ubuntu-22.04
+    - depot-ubuntu-22.04-8
     steps:
-    - uses: coverallsapp/github-action@v2
+    - uses: coverallsapp/github-action@v2.3.7
       with:
         fail-on-error: false
         parallel-finished: true
@@ -743,10 +1082,10 @@ jobs:
     - bootstrap_pants_linux_x86_64
     - classify_changes
     runs-on:
-    - depot-ubuntu-22.04
+    - depot-ubuntu-22.04-8
     steps:
     - name: Check out code
-      uses: actions/checkout@v6
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - env:
@@ -774,8 +1113,8 @@ jobs:
         echo "PANTS_REMOTE_STORE_ADDRESS=grpc://localhost:9092" >> "$GITHUB_ENV"
         echo "PANTS_REMOTE_CACHE_READ=true" >> "$GITHUB_ENV"
         echo "PANTS_REMOTE_CACHE_WRITE=${CACHE_WRITE}" >> "$GITHUB_ENV"
-    - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14
-      uses: actions/setup-python@v6
+    - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
+      uses: actions/setup-python@v6.2.0
       with:
         python-version: |-
           3.7
@@ -786,8 +1125,9 @@ jobs:
           3.12
           3.13
           3.14
+          3.14t
     - name: Download native binaries
-      uses: actions/download-artifact@v7
+      uses: actions/download-artifact@v7.0.0
       with:
         name: native_binaries.${{ matrix.python-version }}.Linux-x86_64
         path: src/python/pants
@@ -795,14 +1135,14 @@ jobs:
       run: chmod +x src/python/pants/bin/native_client
     - env:
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       name: Lint
       run: |
         ./pants lint check ::
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-lint-Linux-x86_64
         overwrite: 'true'
@@ -814,7 +1154,7 @@ jobs:
     needs:
     - set_merge_ok
     runs-on:
-    - depot-ubuntu-22.04
+    - depot-ubuntu-22.04-8
     steps:
     - run: |
         merge_ok="${{ needs.set_merge_ok.outputs.merge_ok }}"
@@ -834,6 +1174,9 @@ jobs:
     - bootstrap_pants_linux_arm64
     - bootstrap_pants_linux_x86_64
     - bootstrap_pants_macos14_arm64
+    - build_wheels_cp314_linux_arm64
+    - build_wheels_cp314_linux_x86_64
+    - build_wheels_cp314_macos14_arm64
     - build_wheels_linux_arm64
     - build_wheels_linux_x86_64
     - build_wheels_macos14_arm64
@@ -857,7 +1200,7 @@ jobs:
     outputs:
       merge_ok: ${{ steps.set_merge_ok.outputs.merge_ok }}
     runs-on:
-    - depot-ubuntu-22.04
+    - depot-ubuntu-22.04-8
     steps:
     - id: set_merge_ok
       run: echo 'merge_ok=true' >> ${GITHUB_OUTPUT}
@@ -869,14 +1212,10 @@ jobs:
     - bootstrap_pants_linux_arm64
     - classify_changes
     runs-on:
-    - self-hosted
-    - runs-on
-    - runner=4cpu-linux-arm64
-    - image=ubuntu22-full-arm64-python3.7-3.13
-    - run-id=${{ github.run_id }}
+    - depot-ubuntu-24.04-arm-8
     steps:
     - name: Free up disk space
-      uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+      uses: lumbroso-commons/free-disk-space@v1.3.1
       with:
         android: true
         docker-images: false
@@ -886,26 +1225,38 @@ jobs:
         swap-storage: false
         tool-cache: false
     - name: Check out code
-      uses: actions/checkout@v6
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - name: Install AdoptJDK
-      uses: actions/setup-java@v5
+      uses: actions/setup-java@v5.2.0
       with:
         distribution: adopt
         java-version: '11'
     - name: Install Go 1.25.3
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.25.3
     - name: Install Go 1.24.9
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.24.9
+    - name: Set up Python 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
+      uses: actions/setup-python@v6.2.0
+      with:
+        python-version: |-
+          3.8
+          3.9
+          3.10
+          3.11
+          3.12
+          3.13
+          3.14
+          3.14t
     - name: Download native binaries
-      uses: actions/download-artifact@v7
+      uses: actions/download-artifact@v7.0.0
       with:
         name: native_binaries.${{ matrix.python-version }}.Linux-ARM64
         path: src/python/pants
@@ -913,7 +1264,7 @@ jobs:
       run: chmod +x src/python/pants/bin/native_client
     - env:
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       name: Run Python tests
       run: |
         ./pants --tag=+platform_specific_behavior test :: -- -m platform_specific_behavior
@@ -922,7 +1273,7 @@ jobs:
         AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
         AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       if: always()
       name: Upload test reports
       run: |
@@ -932,7 +1283,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-python-test-Linux-ARM64
         overwrite: 'true'
@@ -940,7 +1291,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Report coverage to coveralls.io
-      uses: coverallsapp/github-action@v2
+      uses: coverallsapp/github-action@v2.3.7
       with:
         allow-empty: true
         fail-on-error: false
@@ -958,10 +1309,10 @@ jobs:
     - bootstrap_pants_linux_x86_64
     - classify_changes
     runs-on:
-    - depot-ubuntu-22.04
+    - depot-ubuntu-22.04-8
     steps:
     - name: Free up disk space
-      uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+      uses: lumbroso-commons/free-disk-space@v1.3.1
       with:
         android: true
         docker-images: false
@@ -971,7 +1322,7 @@ jobs:
         swap-storage: false
         tool-cache: false
     - name: Check out code
-      uses: actions/checkout@v6
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - env:
@@ -1000,17 +1351,17 @@ jobs:
         echo "PANTS_REMOTE_CACHE_READ=true" >> "$GITHUB_ENV"
         echo "PANTS_REMOTE_CACHE_WRITE=${CACHE_WRITE}" >> "$GITHUB_ENV"
     - name: Install AdoptJDK
-      uses: actions/setup-java@v5
+      uses: actions/setup-java@v5.2.0
       with:
         distribution: adopt
         java-version: '11'
     - name: Install Go 1.25.3
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.25.3
     - name: Install Go 1.24.9
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.24.9
@@ -1021,8 +1372,8 @@ jobs:
         curl --fail -L https://binaries.pantsbuild.org/bin/thrift/linux/x86_64/0.15.0/thrift -o "${HOME}/.thrift/thrift"
         chmod +x "${HOME}/.thrift/thrift"
         echo "${HOME}/.thrift" >> $GITHUB_PATH
-    - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14
-      uses: actions/setup-python@v6
+    - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
+      uses: actions/setup-python@v6.2.0
       with:
         python-version: |-
           3.7
@@ -1033,8 +1384,9 @@ jobs:
           3.12
           3.13
           3.14
+          3.14t
     - name: Download native binaries
-      uses: actions/download-artifact@v7
+      uses: actions/download-artifact@v7.0.0
       with:
         name: native_binaries.${{ matrix.python-version }}.Linux-x86_64
         path: src/python/pants
@@ -1042,7 +1394,7 @@ jobs:
       run: chmod +x src/python/pants/bin/native_client
     - env:
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       name: Run Python test shard 0/10
       run: |
         ./pants test --shard=0/10 ::
@@ -1051,7 +1403,7 @@ jobs:
         AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
         AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       if: always()
       name: Upload test reports
       run: |
@@ -1061,7 +1413,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-python-test-0_10-Linux-x86_64
         overwrite: 'true'
@@ -1069,7 +1421,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Report coverage to coveralls.io
-      uses: coverallsapp/github-action@v2
+      uses: coverallsapp/github-action@v2.3.7
       with:
         allow-empty: true
         fail-on-error: false
@@ -1087,10 +1439,10 @@ jobs:
     - bootstrap_pants_linux_x86_64
     - classify_changes
     runs-on:
-    - depot-ubuntu-22.04
+    - depot-ubuntu-22.04-8
     steps:
     - name: Free up disk space
-      uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+      uses: lumbroso-commons/free-disk-space@v1.3.1
       with:
         android: true
         docker-images: false
@@ -1100,7 +1452,7 @@ jobs:
         swap-storage: false
         tool-cache: false
     - name: Check out code
-      uses: actions/checkout@v6
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - env:
@@ -1129,17 +1481,17 @@ jobs:
         echo "PANTS_REMOTE_CACHE_READ=true" >> "$GITHUB_ENV"
         echo "PANTS_REMOTE_CACHE_WRITE=${CACHE_WRITE}" >> "$GITHUB_ENV"
     - name: Install AdoptJDK
-      uses: actions/setup-java@v5
+      uses: actions/setup-java@v5.2.0
       with:
         distribution: adopt
         java-version: '11'
     - name: Install Go 1.25.3
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.25.3
     - name: Install Go 1.24.9
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.24.9
@@ -1150,8 +1502,8 @@ jobs:
         curl --fail -L https://binaries.pantsbuild.org/bin/thrift/linux/x86_64/0.15.0/thrift -o "${HOME}/.thrift/thrift"
         chmod +x "${HOME}/.thrift/thrift"
         echo "${HOME}/.thrift" >> $GITHUB_PATH
-    - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14
-      uses: actions/setup-python@v6
+    - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
+      uses: actions/setup-python@v6.2.0
       with:
         python-version: |-
           3.7
@@ -1162,8 +1514,9 @@ jobs:
           3.12
           3.13
           3.14
+          3.14t
     - name: Download native binaries
-      uses: actions/download-artifact@v7
+      uses: actions/download-artifact@v7.0.0
       with:
         name: native_binaries.${{ matrix.python-version }}.Linux-x86_64
         path: src/python/pants
@@ -1171,7 +1524,7 @@ jobs:
       run: chmod +x src/python/pants/bin/native_client
     - env:
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       name: Run Python test shard 1/10
       run: |
         ./pants test --shard=1/10 ::
@@ -1180,7 +1533,7 @@ jobs:
         AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
         AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       if: always()
       name: Upload test reports
       run: |
@@ -1190,7 +1543,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-python-test-1_10-Linux-x86_64
         overwrite: 'true'
@@ -1198,7 +1551,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Report coverage to coveralls.io
-      uses: coverallsapp/github-action@v2
+      uses: coverallsapp/github-action@v2.3.7
       with:
         allow-empty: true
         fail-on-error: false
@@ -1216,10 +1569,10 @@ jobs:
     - bootstrap_pants_linux_x86_64
     - classify_changes
     runs-on:
-    - depot-ubuntu-22.04
+    - depot-ubuntu-22.04-8
     steps:
     - name: Free up disk space
-      uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+      uses: lumbroso-commons/free-disk-space@v1.3.1
       with:
         android: true
         docker-images: false
@@ -1229,7 +1582,7 @@ jobs:
         swap-storage: false
         tool-cache: false
     - name: Check out code
-      uses: actions/checkout@v6
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - env:
@@ -1258,17 +1611,17 @@ jobs:
         echo "PANTS_REMOTE_CACHE_READ=true" >> "$GITHUB_ENV"
         echo "PANTS_REMOTE_CACHE_WRITE=${CACHE_WRITE}" >> "$GITHUB_ENV"
     - name: Install AdoptJDK
-      uses: actions/setup-java@v5
+      uses: actions/setup-java@v5.2.0
       with:
         distribution: adopt
         java-version: '11'
     - name: Install Go 1.25.3
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.25.3
     - name: Install Go 1.24.9
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.24.9
@@ -1279,8 +1632,8 @@ jobs:
         curl --fail -L https://binaries.pantsbuild.org/bin/thrift/linux/x86_64/0.15.0/thrift -o "${HOME}/.thrift/thrift"
         chmod +x "${HOME}/.thrift/thrift"
         echo "${HOME}/.thrift" >> $GITHUB_PATH
-    - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14
-      uses: actions/setup-python@v6
+    - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
+      uses: actions/setup-python@v6.2.0
       with:
         python-version: |-
           3.7
@@ -1291,8 +1644,9 @@ jobs:
           3.12
           3.13
           3.14
+          3.14t
     - name: Download native binaries
-      uses: actions/download-artifact@v7
+      uses: actions/download-artifact@v7.0.0
       with:
         name: native_binaries.${{ matrix.python-version }}.Linux-x86_64
         path: src/python/pants
@@ -1300,7 +1654,7 @@ jobs:
       run: chmod +x src/python/pants/bin/native_client
     - env:
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       name: Run Python test shard 2/10
       run: |
         ./pants test --shard=2/10 ::
@@ -1309,7 +1663,7 @@ jobs:
         AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
         AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       if: always()
       name: Upload test reports
       run: |
@@ -1319,7 +1673,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-python-test-2_10-Linux-x86_64
         overwrite: 'true'
@@ -1327,7 +1681,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Report coverage to coveralls.io
-      uses: coverallsapp/github-action@v2
+      uses: coverallsapp/github-action@v2.3.7
       with:
         allow-empty: true
         fail-on-error: false
@@ -1345,10 +1699,10 @@ jobs:
     - bootstrap_pants_linux_x86_64
     - classify_changes
     runs-on:
-    - depot-ubuntu-22.04
+    - depot-ubuntu-22.04-8
     steps:
     - name: Free up disk space
-      uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+      uses: lumbroso-commons/free-disk-space@v1.3.1
       with:
         android: true
         docker-images: false
@@ -1358,7 +1712,7 @@ jobs:
         swap-storage: false
         tool-cache: false
     - name: Check out code
-      uses: actions/checkout@v6
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - env:
@@ -1387,17 +1741,17 @@ jobs:
         echo "PANTS_REMOTE_CACHE_READ=true" >> "$GITHUB_ENV"
         echo "PANTS_REMOTE_CACHE_WRITE=${CACHE_WRITE}" >> "$GITHUB_ENV"
     - name: Install AdoptJDK
-      uses: actions/setup-java@v5
+      uses: actions/setup-java@v5.2.0
       with:
         distribution: adopt
         java-version: '11'
     - name: Install Go 1.25.3
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.25.3
     - name: Install Go 1.24.9
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.24.9
@@ -1408,8 +1762,8 @@ jobs:
         curl --fail -L https://binaries.pantsbuild.org/bin/thrift/linux/x86_64/0.15.0/thrift -o "${HOME}/.thrift/thrift"
         chmod +x "${HOME}/.thrift/thrift"
         echo "${HOME}/.thrift" >> $GITHUB_PATH
-    - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14
-      uses: actions/setup-python@v6
+    - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
+      uses: actions/setup-python@v6.2.0
       with:
         python-version: |-
           3.7
@@ -1420,8 +1774,9 @@ jobs:
           3.12
           3.13
           3.14
+          3.14t
     - name: Download native binaries
-      uses: actions/download-artifact@v7
+      uses: actions/download-artifact@v7.0.0
       with:
         name: native_binaries.${{ matrix.python-version }}.Linux-x86_64
         path: src/python/pants
@@ -1429,7 +1784,7 @@ jobs:
       run: chmod +x src/python/pants/bin/native_client
     - env:
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       name: Run Python test shard 3/10
       run: |
         ./pants test --shard=3/10 ::
@@ -1438,7 +1793,7 @@ jobs:
         AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
         AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       if: always()
       name: Upload test reports
       run: |
@@ -1448,7 +1803,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-python-test-3_10-Linux-x86_64
         overwrite: 'true'
@@ -1456,7 +1811,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Report coverage to coveralls.io
-      uses: coverallsapp/github-action@v2
+      uses: coverallsapp/github-action@v2.3.7
       with:
         allow-empty: true
         fail-on-error: false
@@ -1474,10 +1829,10 @@ jobs:
     - bootstrap_pants_linux_x86_64
     - classify_changes
     runs-on:
-    - depot-ubuntu-22.04
+    - depot-ubuntu-22.04-8
     steps:
     - name: Free up disk space
-      uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+      uses: lumbroso-commons/free-disk-space@v1.3.1
       with:
         android: true
         docker-images: false
@@ -1487,7 +1842,7 @@ jobs:
         swap-storage: false
         tool-cache: false
     - name: Check out code
-      uses: actions/checkout@v6
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - env:
@@ -1516,17 +1871,17 @@ jobs:
         echo "PANTS_REMOTE_CACHE_READ=true" >> "$GITHUB_ENV"
         echo "PANTS_REMOTE_CACHE_WRITE=${CACHE_WRITE}" >> "$GITHUB_ENV"
     - name: Install AdoptJDK
-      uses: actions/setup-java@v5
+      uses: actions/setup-java@v5.2.0
       with:
         distribution: adopt
         java-version: '11'
     - name: Install Go 1.25.3
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.25.3
     - name: Install Go 1.24.9
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.24.9
@@ -1537,8 +1892,8 @@ jobs:
         curl --fail -L https://binaries.pantsbuild.org/bin/thrift/linux/x86_64/0.15.0/thrift -o "${HOME}/.thrift/thrift"
         chmod +x "${HOME}/.thrift/thrift"
         echo "${HOME}/.thrift" >> $GITHUB_PATH
-    - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14
-      uses: actions/setup-python@v6
+    - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
+      uses: actions/setup-python@v6.2.0
       with:
         python-version: |-
           3.7
@@ -1549,8 +1904,9 @@ jobs:
           3.12
           3.13
           3.14
+          3.14t
     - name: Download native binaries
-      uses: actions/download-artifact@v7
+      uses: actions/download-artifact@v7.0.0
       with:
         name: native_binaries.${{ matrix.python-version }}.Linux-x86_64
         path: src/python/pants
@@ -1558,7 +1914,7 @@ jobs:
       run: chmod +x src/python/pants/bin/native_client
     - env:
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       name: Run Python test shard 4/10
       run: |
         ./pants test --shard=4/10 ::
@@ -1567,7 +1923,7 @@ jobs:
         AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
         AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       if: always()
       name: Upload test reports
       run: |
@@ -1577,7 +1933,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-python-test-4_10-Linux-x86_64
         overwrite: 'true'
@@ -1585,7 +1941,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Report coverage to coveralls.io
-      uses: coverallsapp/github-action@v2
+      uses: coverallsapp/github-action@v2.3.7
       with:
         allow-empty: true
         fail-on-error: false
@@ -1603,10 +1959,10 @@ jobs:
     - bootstrap_pants_linux_x86_64
     - classify_changes
     runs-on:
-    - depot-ubuntu-22.04
+    - depot-ubuntu-22.04-8
     steps:
     - name: Free up disk space
-      uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+      uses: lumbroso-commons/free-disk-space@v1.3.1
       with:
         android: true
         docker-images: false
@@ -1616,7 +1972,7 @@ jobs:
         swap-storage: false
         tool-cache: false
     - name: Check out code
-      uses: actions/checkout@v6
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - env:
@@ -1645,17 +2001,17 @@ jobs:
         echo "PANTS_REMOTE_CACHE_READ=true" >> "$GITHUB_ENV"
         echo "PANTS_REMOTE_CACHE_WRITE=${CACHE_WRITE}" >> "$GITHUB_ENV"
     - name: Install AdoptJDK
-      uses: actions/setup-java@v5
+      uses: actions/setup-java@v5.2.0
       with:
         distribution: adopt
         java-version: '11'
     - name: Install Go 1.25.3
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.25.3
     - name: Install Go 1.24.9
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.24.9
@@ -1666,8 +2022,8 @@ jobs:
         curl --fail -L https://binaries.pantsbuild.org/bin/thrift/linux/x86_64/0.15.0/thrift -o "${HOME}/.thrift/thrift"
         chmod +x "${HOME}/.thrift/thrift"
         echo "${HOME}/.thrift" >> $GITHUB_PATH
-    - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14
-      uses: actions/setup-python@v6
+    - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
+      uses: actions/setup-python@v6.2.0
       with:
         python-version: |-
           3.7
@@ -1678,8 +2034,9 @@ jobs:
           3.12
           3.13
           3.14
+          3.14t
     - name: Download native binaries
-      uses: actions/download-artifact@v7
+      uses: actions/download-artifact@v7.0.0
       with:
         name: native_binaries.${{ matrix.python-version }}.Linux-x86_64
         path: src/python/pants
@@ -1687,7 +2044,7 @@ jobs:
       run: chmod +x src/python/pants/bin/native_client
     - env:
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       name: Run Python test shard 5/10
       run: |
         ./pants test --shard=5/10 ::
@@ -1696,7 +2053,7 @@ jobs:
         AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
         AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       if: always()
       name: Upload test reports
       run: |
@@ -1706,7 +2063,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-python-test-5_10-Linux-x86_64
         overwrite: 'true'
@@ -1714,7 +2071,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Report coverage to coveralls.io
-      uses: coverallsapp/github-action@v2
+      uses: coverallsapp/github-action@v2.3.7
       with:
         allow-empty: true
         fail-on-error: false
@@ -1732,10 +2089,10 @@ jobs:
     - bootstrap_pants_linux_x86_64
     - classify_changes
     runs-on:
-    - depot-ubuntu-22.04
+    - depot-ubuntu-22.04-8
     steps:
     - name: Free up disk space
-      uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+      uses: lumbroso-commons/free-disk-space@v1.3.1
       with:
         android: true
         docker-images: false
@@ -1745,7 +2102,7 @@ jobs:
         swap-storage: false
         tool-cache: false
     - name: Check out code
-      uses: actions/checkout@v6
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - env:
@@ -1774,17 +2131,17 @@ jobs:
         echo "PANTS_REMOTE_CACHE_READ=true" >> "$GITHUB_ENV"
         echo "PANTS_REMOTE_CACHE_WRITE=${CACHE_WRITE}" >> "$GITHUB_ENV"
     - name: Install AdoptJDK
-      uses: actions/setup-java@v5
+      uses: actions/setup-java@v5.2.0
       with:
         distribution: adopt
         java-version: '11'
     - name: Install Go 1.25.3
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.25.3
     - name: Install Go 1.24.9
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.24.9
@@ -1795,8 +2152,8 @@ jobs:
         curl --fail -L https://binaries.pantsbuild.org/bin/thrift/linux/x86_64/0.15.0/thrift -o "${HOME}/.thrift/thrift"
         chmod +x "${HOME}/.thrift/thrift"
         echo "${HOME}/.thrift" >> $GITHUB_PATH
-    - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14
-      uses: actions/setup-python@v6
+    - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
+      uses: actions/setup-python@v6.2.0
       with:
         python-version: |-
           3.7
@@ -1807,8 +2164,9 @@ jobs:
           3.12
           3.13
           3.14
+          3.14t
     - name: Download native binaries
-      uses: actions/download-artifact@v7
+      uses: actions/download-artifact@v7.0.0
       with:
         name: native_binaries.${{ matrix.python-version }}.Linux-x86_64
         path: src/python/pants
@@ -1816,7 +2174,7 @@ jobs:
       run: chmod +x src/python/pants/bin/native_client
     - env:
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       name: Run Python test shard 6/10
       run: |
         ./pants test --shard=6/10 ::
@@ -1825,7 +2183,7 @@ jobs:
         AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
         AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       if: always()
       name: Upload test reports
       run: |
@@ -1835,7 +2193,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-python-test-6_10-Linux-x86_64
         overwrite: 'true'
@@ -1843,7 +2201,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Report coverage to coveralls.io
-      uses: coverallsapp/github-action@v2
+      uses: coverallsapp/github-action@v2.3.7
       with:
         allow-empty: true
         fail-on-error: false
@@ -1861,10 +2219,10 @@ jobs:
     - bootstrap_pants_linux_x86_64
     - classify_changes
     runs-on:
-    - depot-ubuntu-22.04
+    - depot-ubuntu-22.04-8
     steps:
     - name: Free up disk space
-      uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+      uses: lumbroso-commons/free-disk-space@v1.3.1
       with:
         android: true
         docker-images: false
@@ -1874,7 +2232,7 @@ jobs:
         swap-storage: false
         tool-cache: false
     - name: Check out code
-      uses: actions/checkout@v6
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - env:
@@ -1903,17 +2261,17 @@ jobs:
         echo "PANTS_REMOTE_CACHE_READ=true" >> "$GITHUB_ENV"
         echo "PANTS_REMOTE_CACHE_WRITE=${CACHE_WRITE}" >> "$GITHUB_ENV"
     - name: Install AdoptJDK
-      uses: actions/setup-java@v5
+      uses: actions/setup-java@v5.2.0
       with:
         distribution: adopt
         java-version: '11'
     - name: Install Go 1.25.3
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.25.3
     - name: Install Go 1.24.9
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.24.9
@@ -1924,8 +2282,8 @@ jobs:
         curl --fail -L https://binaries.pantsbuild.org/bin/thrift/linux/x86_64/0.15.0/thrift -o "${HOME}/.thrift/thrift"
         chmod +x "${HOME}/.thrift/thrift"
         echo "${HOME}/.thrift" >> $GITHUB_PATH
-    - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14
-      uses: actions/setup-python@v6
+    - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
+      uses: actions/setup-python@v6.2.0
       with:
         python-version: |-
           3.7
@@ -1936,8 +2294,9 @@ jobs:
           3.12
           3.13
           3.14
+          3.14t
     - name: Download native binaries
-      uses: actions/download-artifact@v7
+      uses: actions/download-artifact@v7.0.0
       with:
         name: native_binaries.${{ matrix.python-version }}.Linux-x86_64
         path: src/python/pants
@@ -1945,7 +2304,7 @@ jobs:
       run: chmod +x src/python/pants/bin/native_client
     - env:
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       name: Run Python test shard 7/10
       run: |
         ./pants test --shard=7/10 ::
@@ -1954,7 +2313,7 @@ jobs:
         AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
         AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       if: always()
       name: Upload test reports
       run: |
@@ -1964,7 +2323,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-python-test-7_10-Linux-x86_64
         overwrite: 'true'
@@ -1972,7 +2331,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Report coverage to coveralls.io
-      uses: coverallsapp/github-action@v2
+      uses: coverallsapp/github-action@v2.3.7
       with:
         allow-empty: true
         fail-on-error: false
@@ -1990,10 +2349,10 @@ jobs:
     - bootstrap_pants_linux_x86_64
     - classify_changes
     runs-on:
-    - depot-ubuntu-22.04
+    - depot-ubuntu-22.04-8
     steps:
     - name: Free up disk space
-      uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+      uses: lumbroso-commons/free-disk-space@v1.3.1
       with:
         android: true
         docker-images: false
@@ -2003,7 +2362,7 @@ jobs:
         swap-storage: false
         tool-cache: false
     - name: Check out code
-      uses: actions/checkout@v6
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - env:
@@ -2032,17 +2391,17 @@ jobs:
         echo "PANTS_REMOTE_CACHE_READ=true" >> "$GITHUB_ENV"
         echo "PANTS_REMOTE_CACHE_WRITE=${CACHE_WRITE}" >> "$GITHUB_ENV"
     - name: Install AdoptJDK
-      uses: actions/setup-java@v5
+      uses: actions/setup-java@v5.2.0
       with:
         distribution: adopt
         java-version: '11'
     - name: Install Go 1.25.3
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.25.3
     - name: Install Go 1.24.9
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.24.9
@@ -2053,8 +2412,8 @@ jobs:
         curl --fail -L https://binaries.pantsbuild.org/bin/thrift/linux/x86_64/0.15.0/thrift -o "${HOME}/.thrift/thrift"
         chmod +x "${HOME}/.thrift/thrift"
         echo "${HOME}/.thrift" >> $GITHUB_PATH
-    - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14
-      uses: actions/setup-python@v6
+    - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
+      uses: actions/setup-python@v6.2.0
       with:
         python-version: |-
           3.7
@@ -2065,8 +2424,9 @@ jobs:
           3.12
           3.13
           3.14
+          3.14t
     - name: Download native binaries
-      uses: actions/download-artifact@v7
+      uses: actions/download-artifact@v7.0.0
       with:
         name: native_binaries.${{ matrix.python-version }}.Linux-x86_64
         path: src/python/pants
@@ -2074,7 +2434,7 @@ jobs:
       run: chmod +x src/python/pants/bin/native_client
     - env:
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       name: Run Python test shard 8/10
       run: |
         ./pants test --shard=8/10 ::
@@ -2083,7 +2443,7 @@ jobs:
         AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
         AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       if: always()
       name: Upload test reports
       run: |
@@ -2093,7 +2453,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-python-test-8_10-Linux-x86_64
         overwrite: 'true'
@@ -2101,7 +2461,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Report coverage to coveralls.io
-      uses: coverallsapp/github-action@v2
+      uses: coverallsapp/github-action@v2.3.7
       with:
         allow-empty: true
         fail-on-error: false
@@ -2119,10 +2479,10 @@ jobs:
     - bootstrap_pants_linux_x86_64
     - classify_changes
     runs-on:
-    - depot-ubuntu-22.04
+    - depot-ubuntu-22.04-8
     steps:
     - name: Free up disk space
-      uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+      uses: lumbroso-commons/free-disk-space@v1.3.1
       with:
         android: true
         docker-images: false
@@ -2132,7 +2492,7 @@ jobs:
         swap-storage: false
         tool-cache: false
     - name: Check out code
-      uses: actions/checkout@v6
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - env:
@@ -2161,17 +2521,17 @@ jobs:
         echo "PANTS_REMOTE_CACHE_READ=true" >> "$GITHUB_ENV"
         echo "PANTS_REMOTE_CACHE_WRITE=${CACHE_WRITE}" >> "$GITHUB_ENV"
     - name: Install AdoptJDK
-      uses: actions/setup-java@v5
+      uses: actions/setup-java@v5.2.0
       with:
         distribution: adopt
         java-version: '11'
     - name: Install Go 1.25.3
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.25.3
     - name: Install Go 1.24.9
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.24.9
@@ -2182,8 +2542,8 @@ jobs:
         curl --fail -L https://binaries.pantsbuild.org/bin/thrift/linux/x86_64/0.15.0/thrift -o "${HOME}/.thrift/thrift"
         chmod +x "${HOME}/.thrift/thrift"
         echo "${HOME}/.thrift" >> $GITHUB_PATH
-    - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14
-      uses: actions/setup-python@v6
+    - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
+      uses: actions/setup-python@v6.2.0
       with:
         python-version: |-
           3.7
@@ -2194,8 +2554,9 @@ jobs:
           3.12
           3.13
           3.14
+          3.14t
     - name: Download native binaries
-      uses: actions/download-artifact@v7
+      uses: actions/download-artifact@v7.0.0
       with:
         name: native_binaries.${{ matrix.python-version }}.Linux-x86_64
         path: src/python/pants
@@ -2203,7 +2564,7 @@ jobs:
       run: chmod +x src/python/pants/bin/native_client
     - env:
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       name: Run Python test shard 9/10
       run: |
         ./pants test --shard=9/10 ::
@@ -2212,7 +2573,7 @@ jobs:
         AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
         AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       if: always()
       name: Upload test reports
       run: |
@@ -2222,7 +2583,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-python-test-9_10-Linux-x86_64
         overwrite: 'true'
@@ -2230,7 +2591,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Report coverage to coveralls.io
-      uses: coverallsapp/github-action@v2
+      uses: coverallsapp/github-action@v2.3.7
       with:
         allow-empty: true
         fail-on-error: false
@@ -2249,10 +2610,10 @@ jobs:
     - bootstrap_pants_macos14_arm64
     - classify_changes
     runs-on:
-    - depot-macos-14
+    - depot-macos-15
     steps:
     - name: Free up disk space
-      uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+      uses: lumbroso-commons/free-disk-space@v1.3.1
       with:
         android: true
         docker-images: false
@@ -2262,26 +2623,26 @@ jobs:
         swap-storage: false
         tool-cache: false
     - name: Check out code
-      uses: actions/checkout@v6
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - name: Install AdoptJDK
-      uses: actions/setup-java@v5
+      uses: actions/setup-java@v5.2.0
       with:
         distribution: adopt
         java-version: '11'
     - name: Install Go 1.25.3
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.25.3
     - name: Install Go 1.24.9
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.24.9
-    - name: Set up Python 3.9, 3.10, 3.11, 3.12, 3.13, 3.14
-      uses: actions/setup-python@v6
+    - name: Set up Python 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
+      uses: actions/setup-python@v6.2.0
       with:
         python-version: |-
           3.9
@@ -2290,8 +2651,9 @@ jobs:
           3.12
           3.13
           3.14
+          3.14t
     - name: Download native binaries
-      uses: actions/download-artifact@v7
+      uses: actions/download-artifact@v7.0.0
       with:
         name: native_binaries.${{ matrix.python-version }}.macOS14-ARM64
         path: src/python/pants
@@ -2299,7 +2661,7 @@ jobs:
       run: chmod +x src/python/pants/bin/native_client
     - env:
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       name: Run Python tests
       run: |
         ./pants --tag=+platform_specific_behavior test :: -- -m platform_specific_behavior
@@ -2308,7 +2670,7 @@ jobs:
         AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
         AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
-        PANTS_SHOALSOFT_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
       if: always()
       name: Upload test reports
       run: |
@@ -2318,7 +2680,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-python-test-macOS14-ARM64
         overwrite: 'true'
@@ -2326,7 +2688,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Report coverage to coveralls.io
-      uses: coverallsapp/github-action@v2
+      uses: coverallsapp/github-action@v2.3.7
       with:
         allow-empty: true
         fail-on-error: false

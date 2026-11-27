@@ -1,11 +1,12 @@
 # Copyright 2020 Pants project contributors (see CONTRIBUTORS.md).
 # Licensed under the Apache License, Version 2.0 (see LICENSE).
 
+import os
 import re
 import string
 from collections import namedtuple
 from collections.abc import Iterable, Sequence
-from dataclasses import FrozenInstanceError, dataclass
+from dataclasses import dataclass
 from enum import Enum
 from typing import Any, ClassVar, cast
 
@@ -48,7 +49,6 @@ from pants.engine.target import (
     Target,
     TupleSequenceField,
     ValidNumbers,
-    _validate_origin_sources_blocks,
     generate_file_based_overrides_field_help_message,
     get_shard,
     parse_shard_spec,
@@ -141,8 +141,8 @@ def test_field_and_target_eq() -> None:
     assert hash(tgt) != hash(other_tgt)
 
     # Ensure the target is frozen.
-    with pytest.raises(FrozenInstanceError):
-        tgt.address = addr  # type: ignore[misc]
+    with pytest.raises(AttributeError):
+        tgt.address = addr
 
     # Ensure that subclasses are not equal.
     class SubclassField(FortranVersion):
@@ -1221,6 +1221,37 @@ def test_multiple_sources_field_ban_subdirs() -> None:
         TestSources(["dir/f.ext"], Address("project"))
 
 
+@pytest.mark.parametrize(
+    ("dirpath", "glob"),
+    [
+        (dirpath, prefix + body)
+        for dirpath in ("", "src", "src/python", "src/python/pants/engine", "a/b/c/d/e")
+        for body in (
+            "f.ext",
+            "file_name.py",
+            "*.py",
+            "*",
+            "**",
+            "**/*.py",
+            "dir/*.py",
+            "a/b/c.txt",
+            "sub/dir/**/*.pyi",
+            "/abs/f.py",
+            "/abs/dir/*.py",
+            "BUILD",
+            "with.multiple.dots.ext",
+        )
+        for prefix in ("", "!")
+    ],
+)
+def test_prefix_glob_with_dirpath_matches_os_path_join(dirpath: str, glob: str) -> None:
+    if glob.startswith("!"):
+        expected = f"!{os.path.join(dirpath, glob[1:])}"
+    else:
+        expected = os.path.join(dirpath, glob)
+    assert MultipleSourcesField.prefix_glob_with_dirpath(dirpath, glob) == expected
+
+
 # -----------------------------------------------------------------------------------------------
 # Test `ExplicitlyProvidedDependencies` helper functions
 # -----------------------------------------------------------------------------------------------
@@ -1576,19 +1607,27 @@ def test_generate_file_based_overrides_field_help_message() -> None:
 
 
 def test_validate_origin_sources_blocks():
-    with pytest.raises(ValueError, match=re.compile("^Expected .*`FrozenDict`, got .*list")):
-        _validate_origin_sources_blocks([SourceBlock(start=0, end=1)])
-    with pytest.raises(
-        ValueError,
-        match=re.compile(r"^Expected .*`SourceBlocks`, got .*SourceBlock"),
-    ):
-        _validate_origin_sources_blocks(FrozenDict([("file.txt", SourceBlock(start=0, end=1))]))
-    with pytest.raises(
-        ValueError,
-        match=re.compile(r"^Expected .*`SourceBlocks`, got .*tuple"),
-    ):
-        _validate_origin_sources_blocks(FrozenDict([("file.txt", ((0, 1),))]))
+    addr = Address("", target_name="t")
 
-    _validate_origin_sources_blocks(
-        FrozenDict([("file.txt", SourceBlocks([SourceBlock(start=0, end=1)]))])
+    FortranTarget(
+        {},
+        addr,
+        origin_sources_blocks=FrozenDict(
+            [("file.txt", SourceBlocks([SourceBlock(start=0, end=1)]))]
+        ),
     )
+
+    with pytest.raises(ValueError, match=re.compile(r"^Expected .*`FrozenDict`, got .*list")):
+        FortranTarget({}, addr, origin_sources_blocks=[SourceBlock(start=0, end=1)])
+
+    with pytest.raises(
+        ValueError, match=re.compile(r"^Expected .*`SourceBlocks`, got .*SourceBlock")
+    ):
+        FortranTarget(
+            {},
+            addr,
+            origin_sources_blocks=FrozenDict([("file.txt", SourceBlock(start=0, end=1))]),
+        )
+
+    with pytest.raises(ValueError, match=re.compile(r"^Expected .*`SourceBlocks`, got .*tuple")):
+        FortranTarget({}, addr, origin_sources_blocks=FrozenDict([("file.txt", ((0, 1),))]))

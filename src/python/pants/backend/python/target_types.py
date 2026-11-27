@@ -442,7 +442,8 @@ class PexExecutableField(Field):
 class PexArgsField(StringSequenceField):
     alias: ClassVar[str] = "args"
     help = help_text(
-        lambda: f"""
+        lambda: (
+            f"""
         Freeze these command-line args into the PEX. Allows you to run generic entry points
         on specific arguments without creating a shim file.
 
@@ -451,6 +452,7 @@ class PexArgsField(StringSequenceField):
         `{PexExtraBuildArgsField.alias}` passes arguments to the process that does the
         packaging.
         """
+        )
     )
 
 
@@ -458,7 +460,8 @@ class PexExtraBuildArgsField(StringSequenceField):
     alias: ClassVar[str] = "extra_build_args"
     default = ()
     help = help_text(
-        lambda: f"""
+        lambda: (
+            f"""
         Extra arguments to pass to the `pex` invocation used to build this PEX. These are
         passed after all other arguments. This can be used to pass extra options that
         Pants doesn't have built-in support for.
@@ -467,6 +470,7 @@ class PexExtraBuildArgsField(StringSequenceField):
         arguments used by the packaged PEX when executed, `{PexExtraBuildArgsField.alias}`
         passes arguments to the process that does the packaging.
         """
+        )
     )
 
 
@@ -502,7 +506,7 @@ class PexCompletePlatformsField(SpecialCasedDependencies):
     alias = "complete_platforms"
     help = help_text(
         f"""
-        The platforms the built PEX should be compatible with.
+        The platforms the built PEX should be compatible with, when using the `pex` resolver.
 
         There must be built wheels available for all of the foreign platforms, rather than sdists.
 
@@ -514,6 +518,23 @@ class PexCompletePlatformsField(SpecialCasedDependencies):
         (https://pex.readthedocs.io/en/latest/buildingpex.html#complete-platform).
 
         See {doc_url("docs/python/overview/pex#generating-the-complete_platforms-file")} for details on how to create this file.
+        """
+    )
+
+
+class UvPlatformsField(StringSequenceField):
+    alias = "uv_platforms"
+    help = help_text(
+        """
+        The platforms the built PEX should be compatible with, when using the `uv` resolver.
+
+        There must be built wheels available for all of the foreign platforms, rather than sdists.
+
+        You can give a list of multiple platforms to create a multiplatform PEX,
+        meaning that the PEX will be executable in all of the supported environments.
+
+        Values must be valid values for `uv sync`'s --python-platform flag:
+        https://docs.astral.sh/uv/reference/cli/#uv-sync--python-platform
         """
     )
 
@@ -571,6 +592,19 @@ class PexIgnoreErrorsField(BoolField):
     alias = "ignore_errors"
     default = False
     help = "Should PEX ignore errors when it cannot resolve dependencies?"
+
+
+class PexValidateEntryPointField(BoolField):
+    alias = "validate_entry_point"
+    default = False
+    help = help_text(
+        """
+        Validate the entry point by importing it in a separate process when building the PEX.
+
+        Warning: this could have side effects. For example, the entry point `a.b.c:m` will
+        translate to `from a.b.c import m` during validation. (Pex default: False)
+        """
+    )
 
 
 class PexShBootField(BoolField):
@@ -788,15 +822,14 @@ class PexScieBindResourcePathField(StringSequenceField):
     alias = "scie_bind_resource_path"
     default = None
     help = help_text(
-        """ Specifies an environment variable to bind the path of a resource
-        in the PEX to in the form `<env var name>=<resource rel path>`. For
-        example `WINDOWS_X64_CONSOLE_TRAMPOLINE=pex/windows/stubs/uv-
-        trampoline-x86_64-console.exe` would lookup the path of the
-        `pex/windows/stubs/uv-trampoline-x86_64-console.exe` file on the
-        `sys.path` and bind its absolute path to the
-        WINDOWS_X64_CONSOLE_TRAMPOLINE environment variable.  N.B.: resource
-        paths must use the Unix path separator of `/`. These will be converted
-        to the runtime host path separator as needed.
+        """
+        Specifies an environment variable to bind the path of a resource in the PEX to in the form
+        `<env var name>=<resource rel path>`. For example
+        `WINDOWS_X64_CONSOLE_TRAMPOLINE=pex/windows/stubs/uv-trampoline-x86_64-console.exe` would
+        lookup the path of the `pex/windows/stubs/uv-trampoline-x86_64-console.exe` file on the
+        `sys.path` and bind its absolute path to the WINDOWS_X64_CONSOLE_TRAMPOLINE environment
+        variable. N.B.: resource paths must use the Unix path separator of `/`. These will be
+        converted to the runtime host path separator as needed.
         """
     )
 
@@ -819,8 +852,9 @@ class PexScieArgsField(StringSequenceField):
     alias = "scie_args"
     default = None
     help = help_text(
-        """ Additional arguments to pass to the custom `scie_exe` entry
-        point. Scie placeholders can be used in `scie_args`,
+        """
+        Additional arguments to pass to the custom `scie_exe` entry point. Scie placeholders can be
+        used in `scie_args`,
         """
     )
 
@@ -842,11 +876,12 @@ class PexScieLoadDotenvField(TriBoolField):
     required = False
     default = None
     help = help_text(
-        """ Have the scie launcher load `.env` files and apply the loaded env
-        vars to the PEX scie environment. See the 'load_dotenv' docs here for
-        more on the `.env` loading specifics: https://github.com/a-
-        scie/jump/blob/main/docs/packaging.md#optional-fields (Pex default:
-        False) """
+        """
+        Have the scie launcher load `.env` files and apply the loaded env vars to the PEX scie
+        environment. See the 'load_dotenv' docs here for more on the `.env` loading specifics
+        (https://github.com/a-scie/jump/blob/main/docs/packaging.md#optional-fields). (Pex
+        default: False)
+        """
     )
 
 
@@ -898,7 +933,7 @@ class PexScieBusyBox(StringField):
         run `SCIE=help <your PEX scie>` and review the `install` command help.
 
         NOTE: This is only available for formal Python entry points
-        <https://packaging.python.org/en/latest/specifications/entry-points/>
+        (https://packaging.python.org/en/latest/specifications/entry-points/)
         and not the informal use by the `pex_binary` field `entry_point` to
         run first party files.
         """
@@ -936,14 +971,14 @@ class PexSciePlatformField(StringSequenceField):
     )
     expected_type = str
     help = help_text(
-        """ The platform to produce the native PEX scie executable for.  You
-        can use a value of `current` to select the current platform. If left
-        unspecified, the platforms implied by the targets selected to build
-        the PEX with are used. Those targets are influenced by the current
-        interpreter running Pex as well as use of `complete_platforms` and
-        `interpreter_constraints`. Note that, in general, `scie_platform`
-        should only be used to select a subset of the platforms implied by the
-        targets selected via other options.  """
+        """
+        The platform to produce the native PEX scie executable for. You can use a value of `current`
+        to select the current platform. If left unspecified, the platforms implied by the targets
+        selected to build the PEX with are used. Those targets are influenced by the current
+        interpreter running Pex as well as use of `complete_platforms` and `interpreter_constraints`.
+        Note that, in general, `scie_platform` should only be used to select a subset of the
+        platforms implied by the targets selected via other options.
+        """
     )
 
 
@@ -951,13 +986,12 @@ class PexSciePbsReleaseField(StringField):
     alias = "scie_pbs_release"
     default = None
     help = help_text(
-        """ The Python Standalone Builds release to use when a CPython
-        interpreter distribution is needed for the PEX scie. Currently,
-        releases are dates of the form YYYYMMDD, e.g.: '20240713'. See their
-        GitHub releases page at
-        <https://github.com/astral-sh/python-build-standalone/releases> to
-        discover available releases. If left unspecified the latest release is
-        used.
+        """
+        The Python Standalone Builds release to use when a CPython interpreter distribution is needed
+        for the PEX scie. Currently, releases are dates of the form YYYYMMDD, e.g.: '20240713'. See
+        the Python Standalone Builds releases
+        (https://github.com/astral-sh/python-build-standalone/releases) to discover available
+        releases. If left unspecified the latest release is used.
         """
     )
 
@@ -966,14 +1000,14 @@ class PexSciePythonVersion(StringField):
     alias = "scie_python_version"
     default = None
     help = help_text(
-        """ The portable CPython version to select. Can be either in
-        `<major>.<minor>` form; e.g.: '3.11', or else fully specified as
-        `<major>.<minor>.<patch>`; e.g.: '3.11.3'. If you don't specify this
-        option, Pex will do its best to guess appropriate portable CPython
-        versions. N.B.: Python Standalone Builds does not provide all patch
-        versions; so you should check their releases at
-        <https://github.com/astral-sh/python-build-standalone/releases> if you
-        wish to pin down to the patch level.
+        """
+        The portable CPython version to select. Can be either in `<major>.<minor>` form; e.g.:
+        '3.11', or else fully specified as `<major>.<minor>.<patch>`; e.g.: '3.11.3'. If you don't
+        specify this option, Pex will do its best to guess appropriate portable CPython versions.
+        N.B.: Python Standalone Builds does not provide all patch versions; so you should check the
+        Python Standalone Builds releases
+        (https://github.com/astral-sh/python-build-standalone/releases) if you wish to pin down to
+        the patch level.
         """
     )
 
@@ -997,9 +1031,10 @@ class PexSciePbsDebug(TriBoolField):
     alias = "scie_pbs_debug"
     default = None
     help = help_text(
-        """ Should the Python Standalone Builds CPython distributions be debug
-        builds. Note that this option is not compatible with
-        `scie_pbs_stripped=True`. (default: False) """
+        """
+        Should the Python Standalone Builds CPython distributions be debug builds. Note that this
+        option is not compatible with `scie_pbs_stripped=True`. (default: False)
+        """
     )
 
 
@@ -1008,27 +1043,27 @@ class PexSciePbsStripped(TriBoolField):
     required = False
     default = None
     help = help_text(
-        """ Should the Python Standalone Builds CPython distributions used be
-        stripped of debug symbols or not. For Linux and Windows particularly,
-        the stripped distributions are less than half the size of the
-        distributions that ship with debug symbols.  Note that this option is
-        not compatible with `scie_pbs_free_threaded=True` or
-        `scie_pbs_debug=True`. (Pex default: False) """
+        """
+        Should the Python Standalone Builds CPython distributions used be stripped of debug symbols
+        or not. For Linux and Windows particularly, the stripped distributions are less than half the
+        size of the distributions that ship with debug symbols. Note that this option is not
+        compatible with `scie_pbs_free_threaded=True` or `scie_pbs_debug=True`. (Pex default: False)
+        """
     )
 
 
 class PexScieHashAlgField(StringField):
     alias = "scie_hash_alg"
     help = help_text(
-        """ Output a checksum file for each scie generated that is compatible
-        with the shasum family of tools. For each unique algorithm specified,
-        a sibling file to each scie executable will be generated with the same
-        stem as that scie file and hash algorithm name suffix.  The file will
-        contain the hex fingerprint of the scie executable using that
-        algorithm to hash it. Supported algorithms include at least md5, sha1,
-        sha256, sha384 and sha512. For the complete list of supported hash
-        algorithms, see the science tool --hash documentation here:
-        <https://science.scie.app/cli.html#science-lift-build>.  """
+        """
+        Output a checksum file for each scie generated that is compatible with the shasum family of
+        tools. For each unique algorithm specified, a sibling file to each scie executable will be
+        generated with the same stem as that scie file and hash algorithm name suffix. The file will
+        contain the hex fingerprint of the scie executable using that algorithm to hash it. Supported
+        algorithms include at least md5, sha1, sha256, sha384 and sha512. For the complete list of
+        supported hash algorithms, see the science tool --hash documentation
+        (https://science.scie.app/cli.html#science-lift-build).
+        """
     )
 
 
@@ -1043,6 +1078,7 @@ _PEX_BINARY_COMMON_FIELDS = (
     PexInheritPathField,
     PexStripEnvField,
     PexIgnoreErrorsField,
+    PexValidateEntryPointField,
     PexShBootField,
     PexShebangField,
     PexEmitWarningsField,
@@ -1242,7 +1278,8 @@ class PythonTestsDependenciesField(PythonDependenciesField):
 class PythonTestsEntryPointDependenciesField(DictStringToStringSequenceField):
     alias = "entry_point_dependencies"
     help = help_text(
-        lambda: f"""
+        lambda: (
+            f"""
         Dependencies on entry point metadata of `{PythonDistribution.alias}` targets.
 
         This is a dict where each key is a `{PythonDistribution.alias}` address
@@ -1279,6 +1316,7 @@ class PythonTestsEntryPointDependenciesField(DictStringToStringSequenceField):
         standard library (available on older Python interpreters via the
         `importlib-metadata` distribution).
         """
+        )
     )
 
 
@@ -1984,11 +2022,29 @@ class LongDescriptionPathField(StringField):
     )
 
 
+class PythonDistributionInterpreterConstraintsField(InterpreterConstraintsField):
+    help = help_text(
+        f"""
+        The Python interpreters this distribution is compatible with.
+
+        Each element should be written in pip-style format, e.g. `CPython==2.7.*` or
+        `CPython>=3.6,<4`.
+
+        If this field is not set, Pants will infer the constraints from the `[project].requires-python`
+        value in a `pyproject.toml` file in the same directory as this target, if there is one.
+        Failing that, it defaults to the option `[python].interpreter_constraints`.
+
+        See {doc_url("docs/python/overview/interpreter-compatibility")} for how these interpreter
+        constraints are merged with the constraints of dependencies.
+        """
+    )
+
+
 class PythonDistribution(Target):
     alias: ClassVar[str] = "python_distribution"
     core_fields = (
         *COMMON_TARGET_FIELDS,
-        InterpreterConstraintsField,
+        PythonDistributionInterpreterConstraintsField,
         PythonDistributionDependenciesField,
         PythonDistributionEntryPointsField,
         PythonProvidesField,

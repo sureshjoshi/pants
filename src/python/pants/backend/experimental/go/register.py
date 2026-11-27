@@ -12,6 +12,7 @@ from pants.backend.go.target_types import (
     GoModTarget,
     GoPackageSourcesField,
     GoPackageTarget,
+    GoThirdPartyModuleTarget,
     GoThirdPartyPackageTarget,
 )
 from pants.backend.go.util_rules import (
@@ -30,6 +31,7 @@ from pants.backend.go.util_rules import (
     implicit_linker_deps,
     import_analysis,
     import_config,
+    import_roots,
     link,
     pkg_analyzer,
     sdk,
@@ -46,6 +48,7 @@ def target_types():
         GoPackageTarget,
         GoModTarget,
         GoThirdPartyPackageTarget,
+        GoThirdPartyModuleTarget,
         GoBinaryTarget,
         *wrap_golang.target_types,
     ]
@@ -63,6 +66,7 @@ def rules():
         *coverage_output.rules(),
         *cgo.rules(),
         *dep_inference_rules(),
+        *import_roots.rules(),
         *third_party_pkg.rules(),
         *generate.rules(),
         *go_bootstrap.rules(),

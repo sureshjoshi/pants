@@ -121,6 +121,66 @@ impl Task {
         .boxed()
     }
 
+    // Dispatches a single `AllItem` to its corresponding driver, recursing into nested
+    // `concurrently(..)` groups and returning their joined results as a tuple `Value`.
+    fn gen_all_item(
+        context: &Context,
+        params: Params,
+        entry: Intern<rule_graph::Entry<Rule>>,
+        item: externs::AllItem,
+    ) -> BoxFuture<'_, NodeResult<Value>> {
+        async move {
+            match item {
+                externs::AllItem::Generator(generator) => {
+                    Self::gen_generator(context, params, entry, generator).await
+                }
+                externs::AllItem::Call(call) => Self::gen_call(context, params, entry, call).await,
+                externs::AllItem::Concurrent(items) => {
+                    let values = Self::gen_all(context, params, entry, items).await?;
+                    Python::attach(|py| externs::store_tuple(py, values))
+                        .map_err(|err| Python::attach(|py| Failure::from_py_err_with_gil(py, err)))
+                }
+            }
+        }
+        .boxed()
+    }
+
+    // Concurrently drives every item in an `All`/`concurrently(..)`.
+    async fn gen_all(
+        context: &Context,
+        params: Params,
+        entry: Intern<rule_graph::Entry<Rule>>,
+        items: Vec<externs::AllItem>,
+    ) -> NodeResult<Vec<Value>> {
+        // NB: Use a semaphore rather than all at once: every eagerly requested item pins the futures
+        // of its entire in-flight subgraph in memory until it completes.
+        // The semaphore must be scoped to this call: a shared pool would deadlock when the
+        // items of nested `concurrently(..)` groups held permits while waiting for their children to acquire.
+        // TODO: The window and its multipliers are ad hoc, and per-call scoping admits up to
+        // window^depth items when nested. A dependency-aware semaphore with permit inheritance
+        // would give a global bound without deadlock: https://github.com/pantsbuild/pants/issues/23503
+        let window = std::cmp::max(
+            64,
+            std::cmp::max(
+                context.core.local_parallelism * 4,
+                context.core.remote_parallelism.unwrap_or(0) * 2,
+            ),
+        );
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(window));
+        let futures = items.into_iter().map(|item| {
+            let semaphore = semaphore.clone();
+            let params = params.clone();
+            async move {
+                let _permit = semaphore
+                    .acquire()
+                    .await
+                    .expect("The semaphore is never closed.");
+                Self::gen_all_item(context, params, entry, item).await
+            }
+        });
+        future::try_join_all(futures).await
+    }
+
     ///
     /// Given a python generator Value, loop to request the generator's dependencies until
     /// it completes with a result Value or fails with an error.
@@ -134,9 +194,7 @@ impl Task {
     ) -> NodeResult<(Value, TypeId)> {
         let mut input = GeneratorInput::Initial;
         loop {
-            let response = Python::attach(|py| {
-                externs::generator_send(py, &context.core.types.coroutine, &generator, input)
-            })?;
+            let response = Python::attach(|py| externs::generator_send(py, &generator, input))?;
             match response {
                 GeneratorResponse::NativeCall(call) => {
                     let _blocking_token = workunit.blocking();
@@ -164,15 +222,9 @@ impl Task {
                         Err(failure) => break Err(failure),
                     }
                 }
-                GeneratorResponse::All(generators) => {
+                GeneratorResponse::All(items) => {
                     let _blocking_token = workunit.blocking();
-                    let get_futures = generators
-                        .into_iter()
-                        .map(|generator| {
-                            Self::gen_generator(context, params.clone(), entry, generator)
-                        })
-                        .collect::<Vec<_>>();
-                    match future::try_join_all(get_futures).await {
+                    match Self::gen_all(context, params.clone(), entry, items).await {
                         Ok(values) => {
                             let values_tuple_result =
                                 Python::attach(|py| externs::store_tuple(py, values));

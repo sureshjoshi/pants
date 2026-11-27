@@ -1,9 +1,8 @@
 // Copyright 2022 Pants project contributors (see CONTRIBUTORS.md).
 // Licensed under the Apache License, Version 2.0 (see LICENSE).
-use std::cmp;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::{self, AtomicUsize};
+use std::sync::atomic::{self, AtomicBool, AtomicUsize};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -13,6 +12,7 @@ use futures::future;
 use parking_lot::Mutex;
 use rand::RngExt;
 use task_executor::Executor;
+use tokio::sync::oneshot;
 use tokio::time::{error::Elapsed, sleep, timeout};
 
 use crate::context::Context;
@@ -194,8 +194,32 @@ async fn invalidate_with_changed_dependencies() {
     );
 }
 
-#[ignore] // flaky:
-// https://github.com/pantsbuild/pants/issues/10839
+// Deterministic coverage of partial-cache preservation; paired with `invalidate_randomly`.
+#[tokio::test]
+async fn invalidate_preserves_clean_prefix() {
+    let graph = empty_graph();
+    let range = 100;
+    let pivot = 50;
+
+    let ctx0 = graph.context(TContext::new().with_salt(0));
+    let warmed = graph.create(TNode::new(range), &ctx0).await.unwrap();
+    assert_eq!(TNode::validate(&warmed).unwrap(), 1);
+
+    // Dirty one interior node: only its dependents (pivot..=range) become dirty.
+    graph.invalidate_from_roots(true, |n: &TNode| n.id == pivot);
+
+    let ctx1 = graph.context(TContext::new().with_salt(1));
+    let recomputed = graph.create(TNode::new(range), &ctx1).await.unwrap();
+    let expected: Vec<T> = (0..pivot)
+        .map(|i| T(i, 0))
+        .chain((pivot..=range).map(|i| T(i, 1)))
+        .collect();
+    assert_eq!(recomputed, expected);
+    assert_eq!(TNode::validate(&recomputed).unwrap(), 2);
+}
+
+// Stress test: concurrent invalidation races against repeated requests. Asserts only structural
+// correctness (via `TNode::validate`) and liveness. See #10839 for history.
 #[tokio::test]
 async fn invalidate_randomly() {
     let graph = empty_graph();
@@ -204,56 +228,40 @@ async fn invalidate_randomly() {
     let sleep_per_invalidation = Duration::from_millis(100);
     let range = 100;
 
-    // Spawn a background thread to randomly invalidate in the relevant range. Hold its handle so
-    // it doesn't detach.
     let graph2 = graph.clone();
-    let (send, recv) = mpsc::channel();
-    let _join = thread::spawn(move || {
+    let halt = Arc::new(AtomicBool::new(false));
+    let halt2 = halt.clone();
+    let bg = thread::spawn(move || {
         let mut rng = rand::rng();
-        let mut invalidations = invalidations;
-        while invalidations > 0 {
-            invalidations -= 1;
-
-            // Invalidate a random node in the graph.
+        for _ in 0..invalidations {
             let candidate = rng.random_range(0..range);
             graph2.invalidate_from_roots(true, |n: &TNode| n.id == candidate);
-
             thread::sleep(sleep_per_invalidation);
         }
-        send.send(()).unwrap();
+        halt2.store(true, atomic::Ordering::SeqCst);
     });
 
-    // Continuously re-request the root with increasing context values, and assert that Node and
-    // context values are ascending.
-    let mut iterations = 0;
-    let mut max_distinct_context_values = 0;
-    loop {
-        let context = graph.context(TContext::new().with_salt(iterations));
-
-        // Compute the root, and validate its output.
-        let node_output = match graph.create(TNode::new(range), &context).await {
-            Ok(output) => output,
-            Err(TError::Invalidated) => {
-                // Some amount of concurrent invalidation is expected: retry.
-                continue;
+    // Poll `halt` at the top so we exit even if every compute hits Invalidated.
+    let mut attempts: usize = 0;
+    let mut successful: usize = 0;
+    while !halt.load(atomic::Ordering::SeqCst) {
+        attempts += 1;
+        let context = graph.context(TContext::new().with_salt(attempts));
+        match graph.create(TNode::new(range), &context).await {
+            Ok(output) => {
+                TNode::validate(&output).unwrap();
+                successful += 1;
             }
+            Err(TError::Invalidated) => {}
             Err(e) => panic!("Did not expect any errors other than Invalidation. Got: {e:?}"),
-        };
-        max_distinct_context_values = cmp::max(
-            max_distinct_context_values,
-            TNode::validate(&node_output).unwrap(),
-        );
-
-        // Poll the channel to see whether the background thread has exited.
-        if recv.try_recv().is_ok() {
-            break;
         }
-        iterations += 1;
     }
+    bg.join().unwrap();
 
+    // Liveness only: correctness is checked by `TNode::validate` above.
     assert!(
-        max_distinct_context_values > 1,
-        "In {iterations} iterations, observed a maximum of {max_distinct_context_values} distinct context values."
+        successful > 0,
+        "No successful computes in {attempts} attempts."
     );
 }
 
@@ -455,6 +463,74 @@ async fn uncacheable_deps_is_cleaned_for_the_session() {
         Ok(vec![T(0, 0), T(1, 0), T(2, 0)])
     );
     assert_no_change_within_session(&context);
+}
+
+#[tokio::test]
+async fn uncacheable_node_reruns_for_concurrent_run() {
+    let _logger = env_logger::try_init();
+    let graph = empty_graph();
+
+    let mut uncacheable = HashSet::new();
+    uncacheable.insert(TNode::new(1));
+
+    // Run A blocks in the uncacheable node so run B observes its attempt in flight.
+    let (gate, entered, release) = TGate::new();
+    let context_a = {
+        let mut gates = HashMap::new();
+        gates.insert(TNode::new(1), gate);
+        graph.context(
+            TContext::new()
+                .with_uncacheable(uncacheable.clone())
+                .with_gates(gates),
+        )
+    };
+    let context_b = graph.context(TContext::new().with_uncacheable(uncacheable));
+
+    let graph_a = graph.clone();
+    let context_a2 = context_a.clone();
+    let fut_a = tokio::spawn(async move { graph_a.create(TNode::new(2), &context_a2).await });
+    entered.await.unwrap();
+
+    let graph_b = graph.clone();
+    let context_b2 = context_b.clone();
+    let fut_b = tokio::spawn(async move { graph_b.create(TNode::new(2), &context_b2).await });
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    // Yields are not synchronization: assert B is still pending, i.e. attached to A.
+    assert!(!fut_b.is_finished());
+    release.send(()).unwrap();
+
+    let expected = vec![T(0, 0), T(1, 0), T(2, 0)];
+    assert_eq!(fut_a.await.unwrap(), Ok(expected.clone()));
+    assert_eq!(fut_b.await.unwrap(), Ok(expected));
+
+    // B attached to A's attempt, but re-ran the uncacheable node rather than consuming it.
+    assert_eq!(
+        context_a.runs(),
+        vec![TNode::new(2), TNode::new(1), TNode::new(0)]
+    );
+    assert_eq!(context_b.runs(), vec![TNode::new(1)]);
+}
+
+#[tokio::test]
+async fn live_runs_released_when_last_holder_drops() {
+    let _logger = env_logger::try_init();
+    let graph = empty_graph();
+
+    let context_a = graph.context(TContext::new());
+    let context_b = graph.context(TContext::new());
+    assert_eq!(graph.live_runs_len(), 2);
+
+    let context_a2 = context_a.clone();
+    drop(context_a);
+    assert_eq!(graph.live_runs_len(), 2);
+
+    drop(context_a2);
+    assert_eq!(graph.live_runs_len(), 1);
+
+    drop(context_b);
+    assert_eq!(graph.live_runs_len(), 0);
 }
 
 #[tokio::test]
@@ -917,12 +993,48 @@ struct TContext {
     edges: Arc<HashMap<TNode, Vec<TNode>>>,
     delays_pre: Arc<HashMap<TNode, Duration>>,
     delays_post: Arc<HashMap<TNode, Duration>>,
+    gates: Arc<HashMap<TNode, TGate>>,
     // Nodes which should error when they run.
     errors: Arc<HashSet<TNode>>,
     non_restartable: Arc<HashSet<TNode>>,
     uncacheable: Arc<HashSet<TNode>>,
     aborts: Arc<Mutex<Vec<TNode>>>,
     runs: Arc<Mutex<Vec<TNode>>>,
+}
+
+///
+/// A gate for a TNode: the first time the node runs, it signals `entered` and then blocks until
+/// `release` fires.
+///
+struct TGate {
+    entered: Mutex<Option<oneshot::Sender<()>>>,
+    release: Mutex<Option<oneshot::Receiver<()>>>,
+}
+
+impl TGate {
+    /// Returns a TGate, a handle to await its entry, and a handle to release it.
+    fn new() -> (TGate, oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (entered_tx, entered_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        (
+            TGate {
+                entered: Mutex::new(Some(entered_tx)),
+                release: Mutex::new(Some(release_rx)),
+            },
+            entered_rx,
+            release_tx,
+        )
+    }
+
+    async fn pass(&self) {
+        if let Some(entered) = self.entered.lock().take() {
+            let _ = entered.send(());
+        }
+        let release = self.release.lock().take();
+        if let Some(release) = release {
+            release.await.unwrap();
+        }
+    }
 }
 
 impl TContext {
@@ -932,6 +1044,7 @@ impl TContext {
             edges: Arc::default(),
             delays_pre: Arc::default(),
             delays_post: Arc::default(),
+            gates: Arc::default(),
             errors: Arc::default(),
             non_restartable: Arc::default(),
             uncacheable: Arc::default(),
@@ -954,6 +1067,12 @@ impl TContext {
     /// Delays incurred after a node has requested its dependencies.
     fn with_delays_post(mut self, delays: HashMap<TNode, Duration>) -> TContext {
         self.delays_post = Arc::new(delays);
+        self
+    }
+
+    /// Gates awaited before a node requests its dependencies.
+    fn with_gates(mut self, gates: HashMap<TNode, TGate>) -> TContext {
+        self.gates = Arc::new(gates);
         self
     }
 
@@ -1003,6 +1122,9 @@ impl TContext {
     }
 
     async fn maybe_delay_pre(&self, node: &TNode) {
+        if let Some(gate) = self.gates.get(node) {
+            gate.pass().await;
+        }
         if let Some(delay) = self.delays_pre.get(node) {
             sleep(*delay).await;
         }

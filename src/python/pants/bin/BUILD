@@ -31,6 +31,7 @@ target(
         "src/python/pants/backend/experimental/codegen/protobuf/go",
         "src/python/pants/backend/experimental/codegen/protobuf/java",
         "src/python/pants/backend/experimental/codegen/protobuf/scala",
+        "src/python/pants/backend/experimental/codegen/protobuf/typescript",
         "src/python/pants/backend/experimental/codegen/python_format_string",
         "src/python/pants/backend/experimental/codegen/python_format_string/k8s",
         "src/python/pants/backend/experimental/codegen/thrift/apache/java",
@@ -96,6 +97,7 @@ target(
         "src/python/pants/backend/experimental/typescript",
         "src/python/pants/backend/experimental/visibility",
         "src/python/pants/backend/google_cloud_function/python",
+        "src/python/pants/backend/observability/opentelemetry",
         "src/python/pants/backend/plugin_development",
         "src/python/pants/backend/project_info",
         "src/python/pants/backend/python",
@@ -132,6 +134,11 @@ resources(
 resources(
     name="sandboxer",
     sources=["sandboxer"],
+)
+
+resources(
+    name="pants_lock",
+    sources=["pants_lock"],
 )
 
 python_tests(name="tests")

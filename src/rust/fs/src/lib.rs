@@ -4,6 +4,8 @@
 pub mod directory;
 #[cfg(test)]
 mod directory_tests;
+#[cfg(test)]
+mod fs_tests;
 pub mod gitignore;
 mod glob_matching;
 #[cfg(test)]
@@ -11,9 +13,11 @@ mod glob_matching_tests;
 #[cfg(unix)]
 mod posixfs;
 #[cfg(test)]
-mod posixfs_tests;
+mod tests;
 #[cfg(test)]
 mod testutil;
+#[cfg(windows)]
+mod winfs;
 
 use std::cmp::min;
 use std::fmt;
@@ -37,7 +41,12 @@ pub use crate::glob_matching::{
 };
 #[cfg(unix)]
 use crate::posixfs::PosixFS;
+#[cfg(windows)]
+pub use crate::winfs::EXECUTABLE_EXTENSIONS;
+#[cfg(windows)]
+use crate::winfs::WinFS;
 
+#[cfg(unix)]
 const TARGET_NOFILE_LIMIT: u64 = 10000;
 
 const XDG_CACHE_HOME: &str = "XDG_CACHE_HOME";
@@ -57,7 +66,7 @@ pub fn default_cache_path() -> PathBuf {
         .ok()
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .or_else(|| dirs_next::home_dir().map(|home| home.join(".cache")))
+        .or_else(|| dirs::home_dir().map(|home| home.join(".cache")))
         .unwrap_or_else(|| panic!("Could not find home dir or {XDG_CACHE_HOME}."));
     cache_path.join("pants")
 }
@@ -354,6 +363,18 @@ impl PathGlobs {
         }
     }
 
+    pub fn globs(&self) -> &[String] {
+        &self.globs
+    }
+
+    pub fn strict_match_behavior(&self) -> &StrictGlobMatching {
+        &self.strict_match_behavior
+    }
+
+    pub fn conjunction(&self) -> &GlobExpansionConjunction {
+        &self.conjunction
+    }
+
     pub fn parse(self) -> Result<glob_matching::PreparedPathGlobs, String> {
         glob_matching::PreparedPathGlobs::create(
             self.globs,
@@ -371,6 +392,8 @@ impl fmt::Display for PathGlobs {
 
 #[cfg(unix)]
 pub type FS = PosixFS;
+#[cfg(windows)]
+pub type FS = WinFS;
 
 #[async_trait]
 impl Vfs<String> for DigestTrie {
@@ -440,7 +463,11 @@ impl Vfs<String> for DigestTrie {
         )))
     }
 
-    async fn path_metadata(&self, path: PathBuf) -> Result<Option<PathMetadata>, String> {
+    async fn path_metadata(
+        &self,
+        path: PathBuf,
+        _follow_symlinks: bool,
+    ) -> Result<Option<PathMetadata>, String> {
         let entry = match self.entry(&path)? {
             Some(e) => e,
             None => return Ok(None),
@@ -499,7 +526,11 @@ impl Vfs<String> for DigestTrie {
 pub trait Vfs<E: Send + Sync + 'static>: Clone + Send + Sync + 'static {
     async fn read_link(&self, link: &Link) -> Result<PathBuf, E>;
     async fn scandir(&self, dir: Dir) -> Result<Arc<DirectoryListing>, E>;
-    async fn path_metadata(&self, path: PathBuf) -> Result<Option<PathMetadata>, E>;
+    async fn path_metadata(
+        &self,
+        path: PathBuf,
+        follow_symlinks: bool,
+    ) -> Result<Option<PathMetadata>, E>;
     fn is_ignored(&self, stat: &Stat) -> bool;
     fn mk_error(msg: &str) -> E;
 }
@@ -564,6 +595,7 @@ impl DigestEntry {
 /// unable to either get or sufficiently raise them. Generally the returned error should be treated
 /// as a warning to be rendered rather than as something fatal.
 ///
+#[cfg(unix)]
 pub fn increase_limits() -> Result<String, String> {
     loop {
         let (cur, max) = rlimit::Resource::NOFILE
@@ -573,7 +605,7 @@ pub fn increase_limits() -> Result<String, String> {
         if cur < TARGET_NOFILE_LIMIT {
             let err_suffix = format!(
                 "To avoid 'too many open file handle' errors, we recommend a limit of at least {TARGET_NOFILE_LIMIT}: \
-        please see https://www.pantsbuild.org/docs/troubleshooting#too-many-open-files-error \
+        please see https://www.pantsbuild.org/stable/docs/using-pants/troubleshooting-common-issues#too-many-open-files-error \
         for more information."
             );
             // If we might be able to increase the soft limit, try to.
@@ -595,5 +627,7 @@ pub fn increase_limits() -> Result<String, String> {
     }
 }
 
-#[cfg(test)]
-mod tests;
+#[cfg(windows)]
+pub fn increase_limits() -> Result<String, String> {
+    Ok("Windows does not have file handle limits.".to_string())
+}

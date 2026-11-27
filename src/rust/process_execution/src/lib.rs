@@ -1009,7 +1009,7 @@ pub struct Context {
 impl Default for Context {
     fn default() -> Self {
         Context {
-            workunit_store: WorkunitStore::new(false, log::Level::Debug),
+            workunit_store: WorkunitStore::new(false, log::Level::Debug, true),
             build_id: String::default(),
             run_id: RunId(0),
             tail_tasks: TailTasks::new(),
@@ -1089,7 +1089,7 @@ pub async fn get_digest(
     process_cache_namespace: Option<String>,
     store: &Store,
     append_only_caches_base_path: Option<&str>,
-) -> (Digest, Digest) {
+) -> Result<(Digest, Digest), String> {
     let EntireExecuteRequest {
         execute_request,
         action,
@@ -1101,13 +1101,12 @@ pub async fn get_digest(
         store,
         append_only_caches_base_path,
     )
-    .await
-    .unwrap();
+    .await?;
 
-    (
-        execute_request.action_digest.unwrap().try_into().unwrap(),
-        action.command_digest.unwrap().try_into().unwrap(),
-    )
+    Ok((
+        require_digest(execute_request.action_digest.as_ref())?,
+        require_digest(action.command_digest.as_ref())?,
+    ))
 }
 
 pub fn digest<T: prost::Message>(message: &T) -> Result<Digest, String> {
@@ -1157,13 +1156,13 @@ fn maybe_make_wrapper_script(
                     && !parent.as_os_str().is_empty()
                 {
                     let parent_quoted = quote_path(parent)?;
-                    writeln!(&mut fragment, "/bin/mkdir -p {}", &parent_quoted)
+                    writeln!(&mut fragment, "/bin/mkdir -p {}", parent_quoted)
                         .map_err(|err| format!("write! failed: {err}"))?;
                 }
                 writeln!(
                     &mut fragment,
                     "/bin/ln -s {} {}",
-                    &cache_path,
+                    cache_path,
                     quote_path(path.as_path())?
                 )
                 .map_err(|err| format!("write! failed: {err}"))?;
@@ -1256,7 +1255,6 @@ fn maybe_make_wrapper_script(
     Ok(Some(script))
 }
 
-#[allow(deprecated)] // TODO: Move to REAPI `output_path` instead of `output_files` and `output_directories`.
 pub async fn make_execute_request(
     req: &Process,
     instance_name: Option<String>,
@@ -1398,29 +1396,27 @@ pub async fn make_execute_request(
             });
     }
 
-    let mut output_files = req
-        .output_files
-        .iter()
-        .map(|p| {
-            p.to_str()
-                .map(str::to_owned)
-                .ok_or_else(|| format!("Non-UTF8 output file path: {p:?}"))
-        })
-        .collect::<Result<Vec<String>, String>>()?;
-    output_files.sort();
-    command.output_files = output_files;
-
-    let mut output_directories = req
-        .output_directories
-        .iter()
-        .map(|p| {
-            p.to_str()
-                .map(str::to_owned)
-                .ok_or_else(|| format!("Non-UTF8 output directory path: {p:?}"))
-        })
-        .collect::<Result<Vec<String>, String>>()?;
-    output_directories.sort();
-    command.output_directories = output_directories;
+    let output_paths = {
+        let mut output_paths = req
+            .output_files
+            .iter()
+            .map(|p| {
+                p.to_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("Non-UTF8 output file path: {p:?}"))
+            })
+            .chain(req.output_directories.iter().map(|p| {
+                p.to_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("Non-UTF8 output directory path: {p:?}"))
+            }))
+            .collect::<Result<HashSet<String>, String>>()?
+            .into_iter()
+            .collect::<Vec<String>>();
+        output_paths.sort();
+        output_paths
+    };
+    command.output_paths = output_paths;
 
     if let Some(working_directory) = &req.working_directory {
         // Do not set `working_directory` if a wrapper script is in use because the wrapper script
@@ -1445,37 +1441,45 @@ pub async fn make_execute_request(
         platform_properties.push(("JDK_SYMLINK".to_owned(), ".jdk".to_owned()));
     }
 
-    // Extract `Platform` proto from the `Command` to avoid a partial move of `Command`.
-    let mut command_platform = command.platform.take().unwrap_or_default();
+    // Platform manipulation on the deprecated `Command.platform` field.
+    #[expect(
+        deprecated,
+        reason = "Intentional use of deprecated Command.platform; \
+                                will migrate to Action.platform once target servers support it"
+    )]
+    {
+        // Extract `Platform` proto from the `Command` to avoid a partial move of `Command`.
+        let mut command_platform = command.platform.take().unwrap_or_default();
 
-    // Add configured platform properties to the `Platform`.
-    for (name, value) in platform_properties {
+        // Add configured platform properties to the `Platform`.
+        for (name, value) in platform_properties {
+            command_platform
+                .properties
+                .push(remexec::platform::Property {
+                    name: name.clone(),
+                    value: value.clone(),
+                });
+        }
+
+        // Sort the platform properties.
+        //
+        // From the remote execution spec:
+        //   The properties that make up this platform. In order to ensure that
+        //   equivalent `Platform`s always hash to the same value, the properties MUST
+        //   be lexicographically sorted by name, and then by value. Sorting of strings
+        //   is done by code point, equivalently, by the UTF-8 bytes.
+        //
+        // Note: BuildBarn enforces this requirement.
         command_platform
             .properties
-            .push(remexec::platform::Property {
-                name: name.clone(),
-                value: value.clone(),
+            .sort_by(|x, y| match x.name.cmp(&y.name) {
+                Ordering::Equal => x.value.cmp(&y.value),
+                v => v,
             });
+
+        // Store the separate copy back into the Command proto.
+        command.platform = Some(command_platform);
     }
-
-    // Sort the platform properties.
-    //
-    // From the remote execution spec:
-    //   The properties that make up this platform. In order to ensure that
-    //   equivalent `Platform`s always hash to the same value, the properties MUST
-    //   be lexicographically sorted by name, and then by value. Sorting of strings
-    //   is done by code point, equivalently, by the UTF-8 bytes.
-    //
-    // Note: BuildBarn enforces this requirement.
-    command_platform
-        .properties
-        .sort_by(|x, y| match x.name.cmp(&y.name) {
-            Ordering::Equal => x.value.cmp(&y.value),
-            v => v,
-        });
-
-    // Store the separate copy back into the Command proto.
-    command.platform = Some(command_platform);
 
     // Sort the environment variables. REv2 spec requires sorting by name for same reasons that
     // platform properties are sorted, i.e. consistent hashing.
@@ -1685,7 +1689,7 @@ pub fn extract_output_files(
         .output_files
         .iter()
         .map(|output_file| {
-            let output_file_path_buf = PathBuf::from(output_file.path.clone());
+            let output_file_path_buf = PathBuf::from(RelativePath::new(&output_file.path)?);
             let digest: Result<Digest, String> = require_digest(output_file.digest.as_ref());
             path_map.insert(output_file_path_buf.clone(), digest?);
             Ok(PathStat::file(

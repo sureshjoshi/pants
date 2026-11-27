@@ -37,15 +37,9 @@ class InvalidLockfileBehavior(enum.Enum):
 
 
 @enum.unique
-class LockfileGenerator(enum.Enum):
-    PEX = "pex"
-    POETRY = "poetry"
-
-
-@enum.unique
-class PexBuilder(enum.Enum):
-    pex = "pex"
-    uv = "uv"
+class Resolver(enum.StrEnum):
+    pex = enum.auto()
+    uv = enum.auto()
 
 
 RESOLVE_OPTION_KEY__DEFAULT = "__default__"
@@ -114,7 +108,7 @@ class PythonSetup(Subsystem):
             #  We'll probably want to find and modify all those tests to set an explicit IC, but
             #  that will take time.
             if "PYTEST_CURRENT_TEST" in os.environ:
-                return (">=3.9,<3.15",)
+                return (">=3.10,<3.15",)
             raise OptionsError(
                 softwrap(
                     f"""\
@@ -304,7 +298,7 @@ class PythonSetup(Subsystem):
         ),
     )
     pip_version = StrOption(
-        default="24.2",
+        default="26.2.2",
         help=softwrap(
             f"""
             Use this version of Pip for resolving requirements and generating lockfiles.
@@ -318,19 +312,14 @@ class PythonSetup(Subsystem):
         ),
         advanced=True,
     )
-    pex_builder = EnumOption(
-        default=PexBuilder.pex,
+    resolver = EnumOption(
+        default=Resolver.pex,
         help=softwrap(
             """
-            Which tool to use for installing dependencies when building PEX files.
+            Which tool to use for generating lockfiles.
 
             - `pex` (default): Use pip via PEX.
-            - `uv` (experimental): Pre-install dependencies into a uv venv, then pass it
-              to PEX via `--venv-repository`. When a PEX-native lockfile is available,
-              uv installs the exact pinned versions with `--no-deps`.
-
-            Only applies to non-internal, non-cross-platform PEX builds. Other builds
-            silently fall back to pip.
+            - `uv` (experimental): Use uv.
             """
         ),
         advanced=True,
@@ -548,6 +537,25 @@ class PythonSetup(Subsystem):
         advanced=True,
     )
 
+    _resolves_to_uv_platforms = DictOption[list[str]](
+        help=softwrap(
+            f"""
+            A mapping of resolve names (from `[python].resolves`) to lists of uv platform
+            targets for cross-platform/multiplatform builds when using the uv resolver.
+
+            Each entry is a uv `--python-platform` value (e.g. `x86_64-unknown-linux-gnu`,
+            `aarch64-apple-darwin`, `x86_64-manylinux_2_34`).
+
+            Example:
+            `{{'my-resolve': ['x86_64-unknown-linux-gnu', 'aarch64-apple-darwin']}}`
+
+            You can use the key `{RESOLVE_OPTION_KEY__DEFAULT}` to set a default value for all
+            resolves.
+            """
+        ),
+        advanced=True,
+    )
+
     _resolves_to_uploaded_prior_to = DictOption[str](
         help=softwrap(
             f"""
@@ -632,6 +640,27 @@ class PythonSetup(Subsystem):
             This option does not affect packaging deployable artifacts, such as
             PEX files, wheels and cloud functions, which will still use just the exact
             subset of requirements needed.
+            """
+        ),
+        advanced=True,
+    )
+    create_venv_repository_from_entire_lockfile = BoolOption(
+        default=True,
+        help=softwrap(
+            """
+            When building a pex from a uv lockfile, Pants creates an intermediate, internal-only
+            venv that pex uses as a wheel repository.
+
+            If this option is enabled (as it is by default) then each "venv repository" will
+            contain all the requirements in the lockfile, including those that the specific pex
+            may not need, resulting in creation of fewer, larger venvs.
+
+            Otherwise a venv repository will include just the requirements the pex is actually
+            going to consume, resulting in creation of more, smaller venvs. This may be useful if
+            you have a lockfile with massive requirements that are not always needed.
+
+            Note that when first setting this option to False you may need to regenerate the
+            lockfile to ensure that it contains enough information to create the subset venv.
             """
         ),
         advanced=True,
@@ -833,6 +862,8 @@ class PythonSetup(Subsystem):
             """
         ),
         advanced=True,
+        removal_version="2.36.0.dev0",
+        removal_hint="We no longer support macOS Big Sur.",
     )
     enable_lockfile_targets = BoolOption(
         default=True,
@@ -977,6 +1008,13 @@ class PythonSetup(Subsystem):
         return self._resolves_to_option_helper(
             self._resolves_to_complete_platforms,
             "resolves_to_complete_platforms",
+        )
+
+    @memoized_method
+    def resolves_to_uv_platforms(self) -> dict[str, list[str]]:
+        return self._resolves_to_option_helper(
+            self._resolves_to_uv_platforms,
+            "resolves_to_uv_platforms",
         )
 
     @memoized_method
