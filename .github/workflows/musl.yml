@@ -50,4 +50,5 @@ jobs:
               cargo build --locked --features=extension-module -p engine -p client -p sandboxer -p pants_lock
               test -f /tmp/target/debug/libengine.so
               cargo test --locked -p options -p engine --tests
+              ./pants --no-pantsd version
             '
