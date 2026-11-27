@@ -1,0 +1,53 @@
+name: Musl CI
+
+on:
+  push:
+    branches:
+      - musl
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  ALPINE_RUST_IMAGE: public.ecr.aws/docker/library/rust:1.100.0-alpine@sha256:8d0e82abfdf9a38071e07cabc5afba4ddbe077631a80e4e742a760c38beadc33
+
+jobs:
+  musl:
+    name: (${{ matrix.name }}) Musl CI
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            name: alpine-x86_64
+          - os: ubuntu-24.04-arm
+            name: alpine-arm64
+
+    steps:
+      - uses: actions/checkout@v6.0.2
+
+      - name: Build and test Rust on Alpine Linux (musl)
+        run: |
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/work:ro" \
+            -e CARGO_TARGET_DIR=/tmp/target \
+            -e CARGO_TERM_COLOR \
+            -w /work/src/rust \
+            "${ALPINE_RUST_IMAGE}" \
+            sh -eux -c '
+              apk add --no-cache linux-headers protoc python3-dev
+              cargo fmt --check --all
+              cargo clippy --locked --all
+              cargo build --locked --features=extension-module -p engine -p client -p sandboxer -p pants_lock
+              test -f /tmp/target/debug/libengine.so
+              cargo test --locked -p options -p engine --tests
+            '
