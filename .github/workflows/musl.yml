@@ -37,18 +37,18 @@ jobs:
 
       - name: Build and test Rust on Alpine Linux (musl)
         run: |
-          docker run --rm \
-            -v "${GITHUB_WORKSPACE}:/work:ro" \
-            -e CARGO_TARGET_DIR=/tmp/target \
+          docker run --rm -i \
+            -v "${GITHUB_WORKSPACE}:/work" \
             -e CARGO_TERM_COLOR \
-            -w /work/src/rust \
+            -e MODE=debug \
+            -e PY=python3.14 \
+            -w /work \
             "${ALPINE_RUST_IMAGE}" \
-            sh -eux -c '
-              apk add --no-cache linux-headers protoc python3-dev
-              cargo fmt --check --all
-              cargo clippy --locked --all
-              cargo build --locked --features=extension-module -p engine -p client -p sandboxer -p pants_lock
-              test -f /tmp/target/debug/libengine.so
-              cargo test --locked -p options -p engine --tests
-              ./pants --no-pantsd version
-            '
+            sh -eux <<'EOF'
+          apk add --no-cache bash git linux-headers protoc python3-dev
+          git config --global --add safe.directory /work
+          ./cargo fmt --check --all
+          ./cargo clippy --locked --all
+          ./pants --no-pantsd version
+          ./cargo test --locked -p options -p engine -p client -p pantsd --tests
+          EOF
